@@ -172,40 +172,156 @@ function hatConstructMetatiles(patch) {
     return [newH, newT, newP, newF];
 }
 
-// Builds the full decomposition of one top-level "H" supertile down to
-// individual hats, tagging each with which of the supertile's own (fixed,
-// always-10) top-level children it descended from — this reveals the
-// recursive substitution structure directly as a categorical color map.
-function buildHatTiling(levels, scale) {
-    let tiles = [HAT_H_INIT, HAT_T_INIT, HAT_P_INIT, HAT_F_INIT];
-    for (let i = 0; i < levels; i++) {
-        const patch = hatConstructPatch(...tiles);
-        tiles = hatConstructMetatiles(patch);
-    }
-    const out = [];
-    const stack = [{ T: [scale, 0, 0, 0, scale, 0], geom: tiles[0], level: levels, tag: -1 }];
-    while (stack.length) {
-        const t = stack.pop();
-        if (t.level >= 0) {
-            t.geom.children.forEach((g, idx) => {
-                const tag = (t.level === levels) ? idx : t.tag;
-                stack.push({ T: hatMul(t.T, g.T), geom: g.geom, level: t.level - 1, tag });
-            });
-        } else {
-            const points = t.geom.shape.map(p => { const q = hatTransPt(t.T, p); return { x: q[0], y: q[1] }; });
-            let cx = 0, cy = 0;
-            for (const p of points) { cx += p.x; cy += p.y; }
-            cx /= points.length; cy /= points.length;
-            out.push({ points, tag: t.tag, cx, cy });
+// ---- Supertile tree ----
+//
+// A supertile is stored as a small shared graph, not a list of hats: every
+// level holds just four shapes (H, T, P, F) whose children point at the
+// previous level's four. Each shape knows its hat count and a bounding
+// circle, so whole branches can be drawn, skipped or counted at once.
+
+const SCALE = 20;
+const MAX_LEVEL = 12;
+const LEAF_SCALE = 0.5; // hats are placed at half the size of HAT_OUTLINE
+
+function convexHull(points) {
+    const pts = [...points].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    const half = list => {
+        const h = [];
+        for (const p of list) {
+            while (h.length > 1) {
+                const a = h[h.length - 2], b = h[h.length - 1];
+                if ((b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]) > 0) break;
+                h.pop();
+            }
+            h.push(p);
         }
+        h.pop();
+        return h;
+    };
+    return half(pts).concat(half(pts.reverse()));
+}
+
+function boxOf(points) {
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    for (const [x, y] of points) {
+        if (x < minX) minX = x; if (x > maxX) maxX = x;
+        if (y < minY) minY = y; if (y > maxY) maxY = y;
+    }
+    return { minX, maxX, minY, maxY };
+}
+
+// Adds: hull (exact, in the shape's own coordinates), count (hats inside),
+// mx/my (circle centre) and r (circle radius, in tree-wide units).
+function annotate(geom) {
+    if (geom.count) return;
+    if (!geom.children.length) {
+        geom.hull = convexHull(geom.shape);
+        geom.count = 1;
+        // Hats are cropped by the mean of their vertices, so centre on that.
+        geom.mx = geom.shape.reduce((s, p) => s + p[0], 0) / geom.shape.length;
+        geom.my = geom.shape.reduce((s, p) => s + p[1], 0) / geom.shape.length;
+    } else {
+        const pts = [];
+        geom.count = 0;
+        for (const ch of geom.children) {
+            annotate(ch.geom);
+            geom.count += ch.geom.count;
+            for (const p of ch.geom.hull) pts.push(hatTransPt(ch.T, p));
+        }
+        geom.hull = convexHull(pts);
+        const b = boxOf(geom.hull);
+        geom.mx = (b.minX + b.maxX) / 2;
+        geom.my = (b.minY + b.maxY) / 2;
+    }
+    const reach = Math.max(...geom.hull.map(p => Math.hypot(p[0] - geom.mx, p[1] - geom.my)));
+    geom.r = geom.children.length ? reach : reach * LEAF_SCALE;
+}
+
+// LEVELS[n] = { root, bbox..., nMax, count }. One spare level is built so the
+// coverage curve can always show what the next level up would give.
+const LEVELS = (function () {
+    const out = [];
+    let tiles = [HAT_H_INIT, HAT_T_INIT, HAT_P_INIT, HAT_F_INIT];
+    for (let level = 0; level <= MAX_LEVEL + 1; level++) {
+        if (level > 0) tiles = hatConstructMetatiles(hatConstructPatch(...tiles));
+        tiles.forEach(annotate);
+        const b = boxOf(tiles[0].hull);
+        const w = (b.maxX - b.minX) * SCALE, h = (b.maxY - b.minY) * SCALE;
+        const minDim = Math.min(w, h);
+        out.push({
+            root: tiles[0], count: tiles[0].count, w, h, minDim,
+            cx: (b.minX + b.maxX) / 2 * SCALE, cy: (b.minY + b.maxY) / 2 * SCALE,
+            nMax: Math.floor(minDim / (1.35 * SCALE))
+        });
+    }
+    return out;
+}());
+
+const HAT_AREA = (function () {
+    let a = 0;
+    HAT_OUTLINE.forEach((p, i) => {
+        const q = HAT_OUTLINE[(i + 1) % HAT_OUTLINE.length];
+        a += p[0] * q[1] - q[0] * p[1];
+    });
+    return Math.abs(a / 2) * (LEAF_SCALE * SCALE) ** 2;
+}());
+
+// Hats whose centre lies in a halfW x halfH box around (ox, oy), all in px.
+// Branches smaller than `tol` px are counted whole by their centre; tol = 0
+// gives the exact count.
+function countInBox(root, ox, oy, halfW, halfH, tol) {
+    const visit = (g, a, b, c, d, e, f) => {
+        const x = Math.abs(a * g.mx + b * g.my + c), y = Math.abs(d * g.mx + e * g.my + f);
+        const r = g.r * SCALE;
+        if (g.count === 1 && !g.children.length || r < tol) return x < halfW && y < halfH ? g.count : 0;
+        if (x - r >= halfW || y - r >= halfH) return 0;
+        if (x + r < halfW && y + r < halfH) return g.count;
+        let n = 0;
+        for (const { T, geom } of g.children) {
+            n += visit(geom, a * T[0] + b * T[3], a * T[1] + b * T[4], a * T[2] + b * T[5] + c,
+                d * T[0] + e * T[3], d * T[1] + e * T[4], d * T[2] + e * T[5] + f);
+        }
+        return n;
+    };
+    return visit(root, SCALE, 0, -ox, 0, SCALE, -oy);
+}
+
+// Coverage at every crop size at once, in a single walk. Each branch is filed
+// under the crop size that first includes it, splitting only the branches that
+// straddle two bins; a running total then gives the hat count per size.
+// aspectX/aspectY (max 1) hold the crop's proportions fixed.
+function coverageCurve(root, ox, oy, aspectX, aspectY, maxSize, bins) {
+    const hist = new Float64Array(bins);
+    const binPx = maxSize * SCALE / 2 / bins;
+    const rScale = SCALE / Math.min(aspectX, aspectY) / binPx;
+    const visit = (g, a, b, c, d, e, f) => {
+        const u = Math.max(Math.abs(a * g.mx + b * g.my + c) / aspectX,
+            Math.abs(d * g.mx + e * g.my + f) / aspectY) / binPx;
+        const r = g.r * rScale;
+        if (u - r >= bins) return;
+        const bin = Math.floor(u);
+        if (!g.children.length || r < 0.5 || (Math.floor(u - r) === bin && Math.floor(u + r) === bin)) {
+            if (bin < bins) hist[bin] += g.count;
+            return;
+        }
+        for (const { T, geom } of g.children) {
+            visit(geom, a * T[0] + b * T[3], a * T[1] + b * T[4], a * T[2] + b * T[5] + c,
+                d * T[0] + e * T[3], d * T[1] + e * T[4], d * T[2] + e * T[5] + f);
+        }
+    };
+    visit(root, SCALE, 0, -ox, 0, SCALE, -oy);
+    const out = [];
+    let total = 0;
+    for (let i = 0; i < bins; i++) {
+        total += hist[i];
+        const half = (i + 1) * binPx;
+        out.push({ n: (i + 1) * maxSize / bins, coverage: total * HAT_AREA / (4 * half * half * aspectX * aspectY) });
     }
     return out;
 }
 
 // ---- App state ----
 
-const SCALE = 20;
-const LEVEL_HAT_COUNTS = { 1: 25, 2: 169, 3: 1156, 4: 7921, 5: 54289, 6: 372100, 7: 2550409 };
 const LINEAGE_COLORS = [
     '#38bdf8', '#f472b6', '#facc15', '#4ade80', '#a78bfa',
     '#fb923c', '#2dd4bf', '#f87171', '#818cf8', '#c084fc'
@@ -214,47 +330,29 @@ const LINEAGE_COLORS = [
 const state = {
     level: 6,
     width: 1194, height: 1194,
+    aspectX: 1, aspectY: 1, // crop proportions, largest side = 1
     lockAspect: true,
     centerX: 0, centerY: 0,
     colorMode: 'lineage',
     fastMode: false,
     zoom: 1, pan: { x: 0, y: 0 },
     sweep: { playing: false, timer: null, direction: 1 },
-    levelBBoxCache: {}, // level -> { minX, maxX, minY, maxY, cx, cy, minDim, nMax, count }
-    currentLevelHats: null, // {level, hats}
-    visibleHats: [],
+    crop: { count: 0, exact: true, coverage: 0 },
 };
 
-function buildLevel(level) {
-    if (state.currentLevelHats && state.currentLevelHats.level === level) return;
-    const t0 = performance.now();
-    const hats = buildHatTiling(level, SCALE);
-    const buildMs = performance.now() - t0;
-    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-    for (const h of hats) for (const p of h.points) {
-        if (p.x < minX) minX = p.x; if (p.x > maxX) maxX = p.x;
-        if (p.y < minY) minY = p.y; if (p.y > maxY) maxY = p.y;
-    }
-    const cx = (minX + maxX) / 2, cy = (minY + maxY) / 2;
-    const minDim = Math.min(maxX - minX, maxY - minY);
-    state.levelBBoxCache[level] = {
-        minX, maxX, minY, maxY, cx, cy, minDim,
-        nMax: Math.floor(minDim / (1.35 * SCALE)), count: hats.length, buildMs
-    };
-    state.currentLevelHats = { level, hats };
+// Crop centre for a level, in that supertile's px coordinates.
+function originFor(level) {
+    return [LEVELS[level].cx + state.centerX * SCALE, LEVELS[level].cy + state.centerY * SCALE];
 }
 
 function recomputeCrop() {
-    const bbox = state.levelBBoxCache[state.level];
-    const hats = state.currentLevelHats.hats;
     const halfW = state.width * SCALE / 2, halfH = state.height * SCALE / 2;
-    const originX = bbox.cx + state.centerX * SCALE, originY = bbox.cy + state.centerY * SCALE;
-    const visible = [];
-    for (const h of hats) {
-        const x = h.cx - originX, y = h.cy - originY;
-        if (Math.abs(x) < halfW && Math.abs(y) < halfH) visible.push(h);
-    }
-    state.visibleHats = visible;
+    const [ox, oy] = originFor(state.level);
+    // Exact until the crop's edge is so long that visiting it hat by hat drags.
+    const longest = Math.max(state.width, state.height);
+    const tol = longest > 8000 && LEVELS[state.level].nMax > 8000 ? longest * SCALE / 8000 : 0;
+    const count = countInBox(LEVELS[state.level].root, ox, oy, halfW, halfH, tol);
+    state.crop = { count, exact: tol === 0, coverage: count * HAT_AREA / (4 * halfW * halfH) };
 }
 
 // ---- DOM ----
@@ -266,6 +364,11 @@ const statusBar = document.getElementById('status-bar');
 const diagnosticsEl = document.getElementById('diagnostics');
 const levelButtonsEl = document.getElementById('level-buttons');
 const levelReadoutEl = document.getElementById('level-readout');
+const curveCanvas = document.getElementById('curve');
+const curveCtx = curveCanvas.getContext('2d');
+const curveReadout = document.getElementById('curve-readout');
+const curveKeyCurrent = document.getElementById('curve-key-current');
+const curveKeyNext = document.getElementById('curve-key-next');
 
 const inputWidth = document.getElementById('input-width'), inputWidthNum = document.getElementById('input-width-num');
 const inputHeight = document.getElementById('input-height'), inputHeightNum = document.getElementById('input-height-num');
@@ -282,175 +385,312 @@ const selectColorMode = document.getElementById('select-color-mode');
 const inputFastMode = document.getElementById('input-fast-mode');
 const btnFit = document.getElementById('btn-fit');
 
+// ---- Viewport ----
+
 function resizeCanvas() {
     canvas.width = viewportContainer.clientWidth;
     canvas.height = viewportContainer.clientHeight;
     scheduleRender();
+    scheduleCurve();
+}
+
+function fitZoom() {
+    return Math.min(canvas.width, canvas.height) * 0.92 / (Math.max(state.width, state.height) * SCALE);
 }
 
 function fitView() {
-    const margin = 0.92;
-    const spanPx = Math.max(state.width, state.height) * SCALE;
-    state.zoom = (Math.min(canvas.width, canvas.height) * margin) / spanPx;
+    state.zoom = fitZoom();
     state.pan = { x: 0, y: 0 };
     scheduleRender();
 }
 
-let renderScheduled = false;
-function scheduleRender() {
+// Zooms while keeping the world point under (px, py) where it is.
+function zoomAt(px, py, factor) {
+    const maxZoom = 8, minZoom = Math.min(maxZoom, fitZoom() * 0.2);
+    const next = Math.min(maxZoom, Math.max(minZoom, state.zoom * factor));
+    const k = next / state.zoom;
+    const x = px - canvas.width / 2, y = py - canvas.height / 2;
+    state.pan.x = x - (x - state.pan.x) * k;
+    state.pan.y = y - (y - state.pan.y) * k;
+    state.zoom = next;
+}
+
+// `moving` draws a coarser frame now and the full-detail one once input stops.
+const SETTLE_MS = 140;
+let renderScheduled = false, coarseFrame = false, settleTimer = null;
+function scheduleRender(moving = false) {
+    coarseFrame = moving;
+    clearTimeout(settleTimer);
+    if (moving) settleTimer = setTimeout(() => scheduleRender(false), SETTLE_MS);
     if (renderScheduled) return;
     renderScheduled = true;
     requestAnimationFrame(() => { renderScheduled = false; render(); });
 }
 
+// Shapes are drawn all from one level, since H/T/P/F of the same level fit
+// together without gaps. Returns -1 for individual hats.
+function pickDetailLevel(quality) {
+    const hatsAt = 8 * quality, patchAt = 2.5 * quality; // H radius in screen px
+    const px = level => LEVELS[level].root.r * SCALE * state.zoom;
+    if (px(0) >= hatsAt) return -1;
+    let level = 0;
+    while (level < state.level - 1 && px(level) < patchAt) level++;
+    return level;
+}
+
+function radialFill(x, y, radius) {
+    const g = ctx.createRadialGradient(x, y, 0, x, y, radius);
+    for (let i = 0; i <= 12; i++) {
+        const t = i / 12; // cyan (center) -> red (edge)
+        g.addColorStop(t, `hsl(${200 - t * 200}, 85%, ${55 - t * 15}%)`);
+    }
+    return g;
+}
+
+const POLYS_PER_PATH = 20; // much faster than one big path, or one path each
+
 function render() {
+    const t0 = performance.now();
+    const W = canvas.width, H = canvas.height;
     ctx.fillStyle = '#020617';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.fillRect(0, 0, W, H);
 
-    const bbox = state.levelBBoxCache[state.level];
-    if (!bbox) return; // first level build hasn't landed yet
+    // Positions are worked out here in doubles and drawn in screen px: canvas
+    // transforms are single precision, which jitters on deep levels.
+    const scale = SCALE * state.zoom;
+    const midX = W / 2 + state.pan.x, midY = H / 2 + state.pan.y;
+    const halfW = state.width * scale / 2, halfH = state.height * scale / 2;
+    const [ox, oy] = originFor(state.level);
+    const detail = pickDetailLevel((coarseFrame || state.fastMode) ? 2.5 : 1);
+    const outlineHats = detail < 0 && H1_HAT.r * scale > 7;
 
-    ctx.save();
-    ctx.translate(canvas.width / 2 + state.pan.x, canvas.height / 2 + state.pan.y);
-    ctx.scale(state.zoom, state.zoom);
+    let fill = '#38bdf8';
+    if (state.colorMode === 'radial') fill = radialFill(midX, midY, Math.hypot(halfW, halfH));
+    ctx.strokeStyle = 'rgba(2, 6, 23, 0.6)';
+    ctx.lineWidth = Math.min(1.5, H1_HAT.r * scale * 0.06);
 
-    const originX = bbox.cx + state.centerX * SCALE, originY = bbox.cy + state.centerY * SCALE;
-
-    for (const h of state.visibleHats) {
-        ctx.fillStyle = colorFor(h);
-        const x = h.cx - originX, y = h.cy - originY;
-        if (state.fastMode) {
-            ctx.fillRect(x - SCALE * 0.28, y - SCALE * 0.28, SCALE * 0.56, SCALE * 0.56);
-        } else {
-            ctx.beginPath();
-            const pts = h.points;
-            ctx.moveTo(pts[0].x - originX, pts[0].y - originY);
-            for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x - originX, pts[i].y - originY);
-            ctx.closePath();
-            ctx.fill();
+    let drawn = 0, inPath = 0;
+    const flush = () => {
+        if (!inPath) return;
+        ctx.fillStyle = fill;
+        ctx.fill();
+        if (outlineHats) ctx.stroke();
+        inPath = 0;
+    };
+    const visit = (g, level, a, b, c, d, e, f) => {
+        const x = a * g.mx + b * g.my + c, y = d * g.mx + e * g.my + f, r = g.r * scale;
+        if (x + r < 0 || x - r > W || y + r < 0 || y - r > H) return;
+        const dx = Math.abs(x - midX), dy = Math.abs(y - midY);
+        if (dx - r >= halfW || dy - r >= halfH) return;
+        if (level > detail) {
+            for (const { T, geom } of g.children) {
+                visit(geom, level - 1, a * T[0] + b * T[3], a * T[1] + b * T[4], a * T[2] + b * T[5] + c,
+                    d * T[0] + e * T[3], d * T[1] + e * T[4], d * T[2] + e * T[5] + f);
+            }
+            return;
         }
-    }
+        if (dx >= halfW || dy >= halfH) return;
+        if (!inPath) ctx.beginPath();
+        const s = g.shape;
+        // Patches grow by about half a pixel, or antialiasing leaves hairline
+        // seams between them that look like real structure.
+        const k = detail < 0 ? 1 : 1 + 0.6 / r, kx = x * (1 - k), ky = y * (1 - k);
+        for (let i = 0; i < s.length; i++) {
+            const px = (a * s[i][0] + b * s[i][1] + c) * k + kx, py = (d * s[i][0] + e * s[i][1] + f) * k + ky;
+            if (i) ctx.lineTo(px, py); else ctx.moveTo(px, py);
+        }
+        ctx.closePath();
+        drawn++;
+        if (++inPath >= POLYS_PER_PATH) flush();
+    };
 
-    // crop-window outline, in world space
+    // The root always has 10 children; each is one lineage colour.
+    const left = midX - ox * state.zoom, top = midY - oy * state.zoom;
+    LEVELS[state.level].root.children.forEach(({ T, geom }, tag) => {
+        if (state.colorMode === 'lineage') fill = LINEAGE_COLORS[tag];
+        visit(geom, state.level - 1, scale * T[0], scale * T[1], scale * T[2] + left,
+            scale * T[3], scale * T[4], scale * T[5] + top);
+        flush();
+    });
+
     ctx.strokeStyle = 'rgba(148, 163, 184, 0.5)';
-    ctx.lineWidth = 1.5 / state.zoom;
-    ctx.strokeRect(-state.width * SCALE / 2, -state.height * SCALE / 2, state.width * SCALE, state.height * SCALE);
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(midX - halfW, midY - halfH, 2 * halfW, 2 * halfH);
 
-    ctx.restore();
-    updateStatusBar();
+    const zoomText = state.zoom < 0.01 ? state.zoom.toExponential(1) : state.zoom.toFixed(2);
+    statusBar.textContent = `level ${state.level} — ${drawn.toLocaleString()} ` +
+        `${detail < 0 ? 'hats' : `level-${detail} patches`} drawn in ${(performance.now() - t0).toFixed(0)} ms — zoom ${zoomText}x`;
 }
 
-function colorFor(h) {
-    if (state.colorMode === 'solid') return '#38bdf8';
-    if (state.colorMode === 'lineage') return LINEAGE_COLORS[h.tag % LINEAGE_COLORS.length] || '#38bdf8';
-    // radial: distance from crop center -> hue gradient
-    const bbox = state.levelBBoxCache[state.level];
-    const originX = bbox.cx + state.centerX * SCALE, originY = bbox.cy + state.centerY * SCALE;
-    const dx = h.cx - originX, dy = h.cy - originY;
-    const dist = Math.hypot(dx, dy);
-    const maxDist = Math.hypot(state.width * SCALE / 2, state.height * SCALE / 2);
-    const t = Math.min(1, dist / maxDist);
-    const hue = 200 - t * 200; // cyan (center) -> red (edge)
-    return `hsl(${hue}, 85%, ${55 - t * 15}%)`;
+// ---- Coverage curve ----
+
+const CURVE = {
+    bins: 300, maxCoverage: 1.2,
+    margin: { left: 44, right: 16, top: 10, bottom: 22 },
+    current: '#3987e5', next: '#d95926',
+    ink: '#cbd5e1', muted: '#94a3b8', grid: 'rgba(71, 85, 105, 0.45)', surface: '#0f172a'
+};
+let curveData = null, curveHover = null, curveScheduled = false;
+
+function scheduleCurve() {
+    if (curveScheduled) return;
+    curveScheduled = true;
+    requestAnimationFrame(() => { curveScheduled = false; drawCurve(); });
 }
 
-function updateStatusBar() {
-    statusBar.textContent = `level ${state.level} — visible ${state.visibleHats.length.toLocaleString()} tiles — zoom ${state.zoom.toFixed(2)}x`;
+function updateCurveData() {
+    const { level, centerX, centerY, aspectX, aspectY } = state;
+    const key = [level, centerX, centerY, aspectX, aspectY].join();
+    if (curveData && curveData.key === key) return;
+    const nMax = LEVELS[level].nMax, maxSize = nMax * 1.6;
+    const build = l => coverageCurve(LEVELS[l].root, ...originFor(l), aspectX, aspectY, maxSize, CURVE.bins);
+    curveData = { key, nMax, maxSize, current: build(level), next: build(level + 1) };
+    curveKeyCurrent.textContent = `Level ${level}`;
+    // The main app never grows past level 8.
+    curveKeyNext.textContent = `Level ${level + 1}` + (level < 8 ? `, which the main app switches to past ${nMax.toLocaleString()}` : '');
 }
 
-// Estimates "solid interior" tile density from a small sample box at the
-// crop center, rather than count/rawBoundingBoxArea — the raw supertile is
-// itself a non-convex blob that never fills its own bounding box, even in
-// fully solid regions, so that simpler baseline reads >100% everywhere and
-// can't distinguish solid interior from notch.
-function computeLocalDensity() {
-    const bbox = state.levelBBoxCache[state.level];
-    const originX = bbox.cx + state.centerX * SCALE, originY = bbox.cy + state.centerY * SCALE;
-    const halfW = state.width * SCALE / 2, halfH = state.height * SCALE / 2;
-    const sampleHalf = Math.max(2 * SCALE, Math.min(halfW, halfH) * 0.08);
-    let count = 0;
-    for (const h of state.currentLevelHats.hats) {
-        const x = h.cx - originX, y = h.cy - originY;
-        if (Math.abs(x) < sampleHalf && Math.abs(y) < sampleHalf) count++;
+function curveAt(points, n) {
+    const i = Math.round(n / curveData.maxSize * CURVE.bins) - 1;
+    return points[Math.min(points.length - 1, Math.max(0, i))].coverage;
+}
+
+function curvePlot() {
+    const m = CURVE.margin, w = curveCanvas.clientWidth, h = curveCanvas.clientHeight;
+    const pw = Math.max(1, w - m.left - m.right), ph = Math.max(1, h - m.top - m.bottom);
+    return {
+        w, h, right: m.left + pw, bottom: m.top + ph,
+        x: n => m.left + n / curveData.maxSize * pw,
+        y: v => m.top + ph * (1 - Math.min(v, CURVE.maxCoverage) / CURVE.maxCoverage),
+        size: px => (px - m.left) / pw * curveData.maxSize
+    };
+}
+
+function drawCurve() {
+    updateCurveData();
+    const dpr = window.devicePixelRatio || 1, c = curveCtx, m = CURVE.margin, p = curvePlot();
+    curveCanvas.width = Math.round(p.w * dpr);
+    curveCanvas.height = Math.round(p.h * dpr);
+    c.setTransform(dpr, 0, 0, dpr, 0, 0);
+    c.font = '11px system-ui, sans-serif';
+
+    const vline = (n, color, width) => {
+        c.strokeStyle = color; c.lineWidth = width;
+        c.beginPath(); c.moveTo(p.x(n), m.top); c.lineTo(p.x(n), p.bottom); c.stroke();
+    };
+
+    c.fillStyle = CURVE.muted; c.strokeStyle = CURVE.grid; c.lineWidth = 1;
+    c.textAlign = 'right'; c.textBaseline = 'middle';
+    for (const v of [0, 0.5, 1]) {
+        c.beginPath(); c.moveTo(m.left, p.y(v)); c.lineTo(p.right, p.y(v)); c.stroke();
+        c.fillText(`${v * 100}%`, m.left - 6, p.y(v));
     }
-    return { density: count / ((2 * sampleHalf) * (2 * sampleHalf)), sampleHalf };
+    c.textAlign = 'center'; c.textBaseline = 'alphabetic';
+    const rough = curveData.maxSize / 6, mag = 10 ** Math.floor(Math.log10(rough));
+    const step = Math.max(1, [1, 2, 5, 10].find(k => k * mag >= rough) * mag);
+    for (let n = 0; n <= curveData.maxSize; n += step) c.fillText(n.toLocaleString(), p.x(n), p.h - 7);
+
+    vline(curveData.nMax, CURVE.muted, 1);
+    c.textAlign = 'left'; c.fillStyle = CURVE.muted;
+    c.fillText(`edge ${curveData.nMax.toLocaleString()}`, p.x(curveData.nMax) + 6, p.bottom - 6);
+
+    const line = (points, color) => {
+        c.strokeStyle = color; c.lineWidth = 2; c.lineJoin = 'round';
+        c.beginPath();
+        points.forEach((q, i) => c[i ? 'lineTo' : 'moveTo'](p.x(q.n), p.y(q.coverage)));
+        c.stroke();
+    };
+    // Below ~2% of the range a crop holds too few hats for a steady ratio.
+    line(curveData.next.filter(q => q.n >= curveData.nMax), CURVE.next);
+    line(curveData.current.slice(6), CURVE.current);
+
+    const size = Math.max(state.width, state.height);
+    if (curveHover !== null) vline(curveHover, CURVE.muted, 1);
+    if (size <= curveData.maxSize) {
+        vline(size, CURVE.ink, 1.5);
+        c.fillStyle = CURVE.current; c.strokeStyle = CURVE.surface; c.lineWidth = 2;
+        c.beginPath(); c.arc(p.x(size), p.y(state.crop.coverage), 5, 0, 2 * Math.PI); c.fill(); c.stroke();
+    }
+
+    const pct = v => `${(v * 100).toFixed(1)}%`;
+    if (curveHover === null) {
+        curveReadout.textContent = `size ${size.toLocaleString()}: ${pct(state.crop.coverage)}` +
+            (size > curveData.maxSize ? ' (off the chart)' : '');
+    } else {
+        curveReadout.textContent = `size ${curveHover.toLocaleString()}: level ${state.level} ${pct(curveAt(curveData.current, curveHover))}` +
+            (curveHover > curveData.nMax ? `, level ${state.level + 1} ${pct(curveAt(curveData.next, curveHover))}` : '');
+    }
 }
+
+// ---- Controls ----
 
 function updateDiagnostics() {
-    const bbox = state.levelBBoxCache[state.level];
-    const halfW = state.width * SCALE / 2, halfH = state.height * SCALE / 2;
-    const { density, sampleHalf } = computeLocalDensity();
-    const naiveExpected = (2 * halfW) * (2 * halfH) * density;
-    const actual = state.visibleHats.length;
-    const coverage = actual / naiveExpected;
+    const L = LEVELS[state.level], { count, exact, coverage } = state.crop;
     diagnosticsEl.textContent =
 `level:            ${state.level}
-raw hat count:    ${bbox.count.toLocaleString()}
-raw bbox (w x h): ${bbox.maxX - bbox.minX | 0} x ${bbox.maxY - bbox.minY | 0} px
-raw minDim:       ${bbox.minDim.toFixed(1)} px
-level Nmax:       ${bbox.nMax}  (edge of this level's usable range)
-build time:       ${bbox.buildMs.toFixed(0)} ms
+raw hat count:    ${L.count.toLocaleString()}
+raw bbox (w x h): ${Math.floor(L.w)} x ${Math.floor(L.h)} px
+raw minDim:       ${L.minDim.toFixed(1)} px
+level Nmax:       ${L.nMax}  (edge of this level's usable range)
 
 crop width/height: ${state.width} x ${state.height} tiles
-crop half-extent:  ${halfW.toFixed(0)} x ${halfH.toFixed(0)} px
 center offset:     (${state.centerX}, ${state.centerY}) tiles
 
-visible tiles:     ${actual.toLocaleString()}
-core-density est*: ${naiveExpected.toFixed(0)}
-coverage ratio:    ${(coverage * 100).toFixed(1)}%  (< 100% = notch clipping)
+tiles in crop:     ${exact ? '' : '~'}${count.toLocaleString()}
+coverage:          ${(coverage * 100).toFixed(1)}%
 
-* estimated from tile density in a ${(sampleHalf * 2 / SCALE).toFixed(0)}-tile
-  sample box at the crop center (assumed solid); coverage well under
-  100% means the crop window is clipping through the supertile's
-  non-convex (notched) boundary somewhere within it.`;
+Coverage is hat area / crop area. Well under 100% means the crop
+reaches past the supertile's notched boundary. Small crops wobble
+around 100%, because hats are kept or dropped whole at the edge.`;
+}
+
+// Call after anything that changes the level, crop size or crop centre.
+function cropChanged(moving) {
+    recomputeCrop();
+    scheduleRender(moving);
+    scheduleCurve();
+    updateDiagnostics();
 }
 
 function setLevel(level, opts = {}) {
-    const doIt = () => {
-        statusBar.textContent = `Building level ${level}...`;
-        // setTimeout, not requestAnimationFrame: rAF is suspended indefinitely
-        // in backgrounded/non-visible tabs, which would leave the build (and
-        // this status message) stuck forever if the tab loses focus.
-        setTimeout(() => setTimeout(() => {
-            buildLevel(level);
-            state.level = level;
-            if (opts.jumpToEdge) {
-                const n = state.levelBBoxCache[level].nMax;
-                state.width = n; state.height = n;
-                inputWidth.value = n; inputWidthNum.value = n;
-                inputHeight.value = n; inputHeightNum.value = n;
-                inputWidth.max = Math.max(4000, n * 1.2);
-                inputHeight.max = Math.max(4000, n * 1.2);
-            }
-            recomputeCrop();
-            refreshLevelButtons();
-            fitView();
-            updateDiagnostics();
-        }));
-    };
-    if (level === 7 && !state.levelBBoxCache[7]) {
-        if (!confirm('Level 7 builds ~2.55 million tiles and may take several seconds and significant memory. Continue?')) return;
+    state.level = level;
+    const n = LEVELS[level].nMax;
+    inputWidth.max = inputHeight.max = Math.max(4000, n * 2, state.width, state.height);
+    inputCx.max = inputCy.max = Math.max(2000, n);
+    inputCx.min = inputCy.min = -inputCx.max;
+    if (opts.jumpToEdge) {
+        state.width = state.height = n;
+        state.aspectX = state.aspectY = 1;
     }
-    doIt();
+    showCropSize();
+    inputCx.value = state.centerX; inputCy.value = state.centerY;
+    cropChanged(false);
+    fitView();
+    refreshLevelButtons();
 }
 
 function refreshLevelButtons() {
     [...levelButtonsEl.children].forEach(btn => {
         btn.classList.toggle('active', Number(btn.dataset.level) === state.level);
     });
-    const b = state.levelBBoxCache[state.level];
-    levelReadoutEl.textContent = b ? `this level's edge (Nmax) = ${b.nMax} tile-units — ${b.count.toLocaleString()} hats` : '—';
+    const L = LEVELS[state.level];
+    levelReadoutEl.textContent = `this level's edge (Nmax) = ${L.nMax.toLocaleString()} tile-units — ${L.count.toLocaleString()} hats`;
 }
 
 function buildLevelButtons() {
-    for (let l = 1; l <= 7; l++) {
+    for (let l = 1; l <= MAX_LEVEL; l++) {
         const btn = document.createElement('button');
-        btn.textContent = 'L' + l + (LEVEL_HAT_COUNTS[l] >= 1000000 ? ' ⚠' : '');
+        btn.textContent = 'L' + l;
         btn.dataset.level = l;
-        btn.title = `${LEVEL_HAT_COUNTS[l].toLocaleString()} hats`;
+        btn.title = `${LEVELS[l].count.toLocaleString()} hats`;
         btn.onclick = () => setLevel(l);
         levelButtonsEl.appendChild(btn);
     }
+}
+
+function showCropSize() {
+    inputWidth.value = state.width; inputWidthNum.value = state.width;
+    inputHeight.value = state.height; inputHeightNum.value = state.height;
 }
 
 function syncWidthHeight(newWidth, newHeight, fromWidth) {
@@ -460,27 +700,36 @@ function syncWidthHeight(newWidth, newHeight, fromWidth) {
     }
     state.width = Math.max(1, newWidth);
     state.height = Math.max(1, newHeight);
-    inputWidth.value = state.width; inputWidthNum.value = state.width;
-    inputHeight.value = state.height; inputHeightNum.value = state.height;
-    recomputeCrop();
-    scheduleRender();
-    updateDiagnostics();
+    const longest = Math.max(state.width, state.height);
+    state.aspectX = state.width / longest;
+    state.aspectY = state.height / longest;
+    showCropSize();
+    cropChanged(true);
+}
+
+// Resizes the crop from the curve, keeping its proportions.
+function setCropSize(size) {
+    const n = Math.max(1, Math.round(size));
+    state.width = Math.max(1, Math.round(n * state.aspectX));
+    state.height = Math.max(1, Math.round(n * state.aspectY));
+    showCropSize();
+    cropChanged(true);
 }
 
 function setupEvents() {
     window.addEventListener('resize', resizeCanvas);
 
-    inputWidth.oninput = () => syncWidthHeight(Number(inputWidth.value), Number(inputHeight.value), true);
-    inputWidthNum.onchange = () => { inputWidth.max = Math.max(inputWidth.max, inputWidthNum.value); syncWidthHeight(Number(inputWidthNum.value), Number(inputHeight.value), true); };
-    inputHeight.oninput = () => syncWidthHeight(Number(inputWidth.value), Number(inputHeight.value), false);
-    inputHeightNum.onchange = () => { inputHeight.max = Math.max(inputHeight.max, inputHeightNum.value); syncWidthHeight(Number(inputWidth.value), Number(inputHeightNum.value), false); };
+    inputWidth.oninput = () => syncWidthHeight(Number(inputWidth.value), Number(inputHeightNum.value), true);
+    inputWidthNum.onchange = () => { inputWidth.max = Math.max(inputWidth.max, inputWidthNum.value); syncWidthHeight(Number(inputWidthNum.value), Number(inputHeightNum.value), true); };
+    inputHeight.oninput = () => syncWidthHeight(Number(inputWidthNum.value), Number(inputHeight.value), false);
+    inputHeightNum.onchange = () => { inputHeight.max = Math.max(inputHeight.max, inputHeightNum.value); syncWidthHeight(Number(inputWidthNum.value), Number(inputHeightNum.value), false); };
     inputLockAspect.onchange = () => { state.lockAspect = inputLockAspect.checked; };
 
     const syncCenter = () => {
         state.centerX = Number(inputCxNum.value);
         state.centerY = Number(inputCyNum.value);
         inputCx.value = state.centerX; inputCy.value = state.centerY;
-        recomputeCrop(); scheduleRender(); updateDiagnostics();
+        cropChanged(true);
     };
     inputCx.oninput = () => { inputCxNum.value = inputCx.value; syncCenter(); };
     inputCxNum.onchange = syncCenter;
@@ -506,14 +755,32 @@ function setupEvents() {
         state.pan.x += e.clientX - lastPos.x;
         state.pan.y += e.clientY - lastPos.y;
         lastPos = { x: e.clientX, y: e.clientY };
-        scheduleRender();
+        scheduleRender(true);
     });
     window.addEventListener('mouseup', () => { dragging = false; });
-    viewportContainer.addEventListener('wheel', e => {
+    canvas.addEventListener('wheel', e => {
         e.preventDefault();
-        state.zoom *= e.deltaY > 0 ? 0.9 : 1.1;
-        scheduleRender();
+        const box = canvas.getBoundingClientRect();
+        zoomAt(e.clientX - box.left, e.clientY - box.top, e.deltaY > 0 ? 1 / 1.15 : 1.15);
+        scheduleRender(true);
     }, { passive: false });
+
+    const curveSize = e => {
+        const n = curvePlot().size(e.clientX - curveCanvas.getBoundingClientRect().left);
+        return Math.round(Math.min(curveData.maxSize, Math.max(1, n)));
+    };
+    curveCanvas.addEventListener('pointerdown', e => {
+        curveCanvas.setPointerCapture(e.pointerId);
+        stopSweep();
+        curveHover = null;
+        setCropSize(curveSize(e));
+    });
+    curveCanvas.addEventListener('pointermove', e => {
+        if (curveCanvas.hasPointerCapture(e.pointerId)) { setCropSize(curveSize(e)); return; }
+        curveHover = curveSize(e);
+        scheduleCurve();
+    });
+    curveCanvas.addEventListener('pointerleave', () => { curveHover = null; scheduleCurve(); });
 }
 
 function startSweep() {

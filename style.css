@@ -164,8 +164,59 @@ input[type="range"] {
     color: var(--accent-color);
 }
 
+main {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+}
+
+#curve-panel {
+    background: var(--bg-color);
+    border-top: 1px solid var(--grid-line);
+    padding: 10px 12px 4px;
+}
+
+#curve-panel header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 16px;
+    font-size: 0.75rem;
+    color: #cbd5e1;
+}
+
+#curve-panel h3 {
+    margin: 0;
+}
+
+.curve-key i {
+    display: inline-block;
+    width: 14px;
+    height: 2px;
+    margin-right: 6px;
+    vertical-align: middle;
+}
+
+.curve-key .current { background: #3987e5; }
+.curve-key .next { background: #d95926; }
+
+#curve-readout {
+    margin-left: auto;
+    font-variant-numeric: tabular-nums;
+}
+
+#curve {
+    display: block;
+    width: 100%;
+    height: 150px;
+    cursor: ew-resize;
+    touch-action: none;
+}
+
 #viewport-container {
     flex: 1;
+    min-height: 0;
     position: relative;
     background-color: #020617;
     cursor: grab;
@@ -176,6 +227,8 @@ input[type="range"] {
 }
 
 #viewport {
+    display: block;
+    position: absolute;
     width: 100%;
     height: 100%;
 }

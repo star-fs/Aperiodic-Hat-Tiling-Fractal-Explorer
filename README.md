@@ -29,16 +29,16 @@ server, e.g. `python3 -m http.server`).
 The sidebar is ordered top-to-bottom the way you'll actually use it:
 
 1. **Controls** — how to move around the canvas: drag to pan, scroll to
-   zoom, and **Fit view** to snap the camera back to the current crop
-   window. Do this any time you feel lost after zooming/panning.
+   zoom at the cursor, and **Fit view** to snap the camera back to the
+   current crop window. Do this any time you feel lost after
+   zooming/panning.
 2. **Level** — pick how many rounds of substitution to grow the
-   underlying supertile through (see [The math](#the-math) below). Higher
-   levels mean exponentially more tiles: L1–L6 build in well under a
-   second; **L7 builds ~2.55 million tiles** and is gated behind a
-   confirmation because it can take several seconds and a lot of memory.
-   The readout under the buttons shows the current level's *edge* — the
-   largest crop size (`Nmax`) before this level runs out of coverage and
-   the next level kicks in.
+   underlying supertile through (see [The math](#the-math) below), from
+   L1 (25 tiles) to L12 (about 38.6 billion). Every level opens
+   immediately, because tiles are only worked out as they're drawn (see
+   [How it stays fast](#how-it-stays-fast)). The readout under the
+   buttons shows the current level's *edge* — the largest crop size
+   (`Nmax`) the main app would use this level for.
 3. **Crop Window** — sets the width/height (in tile units) of the
    axis-aligned box used to crop the supertile down to a finite grid.
    Check **Lock width = height** to move both together. **Jump to this
@@ -61,13 +61,20 @@ The sidebar is ordered top-to-bottom the way you'll actually use it:
    - *Solid*: no coloring, useful when you just want to see the raw
      silhouette.
 
-   **Fast mode** swaps polygon fills for small dots, trading tile shape
-   for speed — useful at high tile counts or during animation.
+   **Fast mode** always draws the coarser patches normally used only
+   while the view is moving.
 7. **Diagnostics** — live numbers backing everything above: the raw
    supertile's bounding box and `Nmax`, the current crop's tile count,
-   and a *coverage ratio* estimating how much of the crop is actually
-   covered by tiles (see below — well under 100% means you're looking
-   at notch clipping).
+   and its *coverage* — how much of the crop is covered by tiles.
+
+### The coverage curve
+
+The chart under the canvas shows coverage at every crop size, for the
+current center and proportions, so you can see where the holes are
+instead of hunting for them. **Drag on it** to set the crop size, or
+hover to read values. The second line starts at this level's edge and
+shows the next level up, which is what the main app switches to there
+(up to level 8, the highest it will build).
 
 ### Fastest path to the artifact
 
@@ -152,12 +159,12 @@ approaches that level's own limit:
 Nmax(level) = floor(rawMinDim(level) / (1.35 * scale))
 ```
 
-This is exactly what reproduces the numbers from the original report:
-at `scale = 20`, level 6's raw patch has `minDim = 32250.8px`, giving
-`Nmax = floor(32250.8 / 27) = 1194` — the precise edge where the
-artifact appears at width/height 1194, vanishes at 1195 (level bumps to
-7, an entirely different and much larger patch), and — per the same
-logic — is absent for sizes comfortably below that level's edge.
+This reproduces the numbers from the original report: at `scale = 20`,
+level 6's raw patch has `minDim = 32250.8px`, giving
+`Nmax = floor(32250.8 / 27) = 1194`. The holes don't appear suddenly
+there: at level 6, coverage slides from 100% at about size 600 to 96%
+at 835 and 77.5% at 1194. Only the disappearance is sudden, at 1195,
+where the main app switches to the much larger level 7 patch.
 
 ### Reading the diagnostics panel
 
@@ -166,13 +173,25 @@ logic — is absent for sizes comfortably below that level's edge.
   main app actually checks against.
 - **level Nmax** — this level's own edge, computed with the formula
   above. Feeds the "Jump to this level's edge" button.
-- **core-density est. / coverage ratio** — the crop can't be compared
-  against "tiles ÷ full bounding-box area", because the supertile is a
-  non-convex blob that never fills its own bounding box even in fully
-  solid regions (that baseline reads over 100% everywhere and is
-  useless as a signal). Instead this samples tile density in a small
-  box at the crop's center — assumed to be solid — and scales that up
-  to the full crop area as the "expected" count if the whole crop were
-  equally solid. Coverage well under 100% means the crop is clipping
-  through a notch somewhere; near 100% means it's sitting cleanly in
-  the interior.
+- **coverage** — hat area ÷ crop area, using the number of tiles whose
+  center is inside the crop. Well under 100% means the crop reaches past
+  the supertile's boundary. Very small crops wobble around 100%, because
+  tiles are kept or dropped whole at the crop's edge. The tile count is
+  exact for crops up to 8,000 wide; for larger ones on deep levels it is
+  a close estimate, marked `~`.
+
+## How it stays fast
+
+A level is never expanded into a list of tiles. Each level is just four
+shapes whose children point at the previous level's four, and every
+shape stores its tile count and a bounding circle.
+
+- **Drawing** walks down from the top, skips branches that are off-screen
+  or outside the crop, and stops once shapes are a few pixels across.
+  Zoomed out, you're seeing small `H`/`T`/`P`/`F` patches; zoom in and
+  they become individual hats. The status bar says which. A coarser
+  version is drawn while the view is moving.
+- **Counting** adds a whole branch at once when it's entirely inside the
+  crop, so only branches along the crop's edge are opened up.
+- **The curve** files each branch under the crop size that first includes
+  it, which gives every size in a single pass.
