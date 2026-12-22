@@ -327,6 +327,22 @@ const LINEAGE_COLORS = [
     '#fb923c', '#2dd4bf', '#f87171', '#818cf8', '#c084fc'
 ];
 
+const LINEAGE_HSL = LINEAGE_COLORS.map(hex => {
+    const [r, g, b] = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255);
+    const max = Math.max(r, g, b), min = Math.min(r, g, b), d = max - min, l = (max + min) / 2;
+    const h = max === r ? (g - b) / d + 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
+    return [h * 60 % 360, d / (1 - Math.abs(2 * l - 1)) * 100, l * 100];
+});
+
+// Colour of a branch's idx-th child: a variation on the branch's own colour,
+// smaller at each depth, so families stay recognisable however deep you go.
+function childColor([h, s, l], idx, siblings, depth) {
+    if (siblings === 1) return [h, s, l];
+    const spread = 0.75 ** (depth - 2);
+    const shade = (idx * 0.618) % 1 - 0.5, tint = (idx * 0.382 + 0.3) % 1 - 0.5;
+    return [h + tint * 36 * spread, s, Math.min(88, Math.max(26, l + shade * 44 * spread))];
+}
+
 const state = {
     level: 6,
     width: 1194, height: 1194,
@@ -334,6 +350,7 @@ const state = {
     lockAspect: true,
     centerX: 0, centerY: 0,
     colorMode: 'lineage',
+    lineageDepth: 1, // 1 = the root's 10 branches, level + 1 = single hats
     fastMode: false,
     zoom: 1, pan: { x: 0, y: 0 },
     sweep: { playing: false, timer: null, direction: 1 },
@@ -382,6 +399,9 @@ const inputSweepMin = document.getElementById('input-sweep-min'), inputSweepMax 
 const inputSweepStep = document.getElementById('input-sweep-step'), sweepStepValue = document.getElementById('sweep-step-value');
 const inputSweepSpeed = document.getElementById('input-sweep-speed'), sweepSpeedValue = document.getElementById('sweep-speed-value');
 const selectColorMode = document.getElementById('select-color-mode');
+const inputLineageDepth = document.getElementById('input-lineage-depth');
+const lineageDepthValue = document.getElementById('lineage-depth-value');
+const lineageReadout = document.getElementById('lineage-readout');
 const inputFastMode = document.getElementById('input-fast-mode');
 const btnFit = document.getElementById('btn-fit');
 
@@ -427,6 +447,8 @@ function scheduleRender(moving = false) {
     requestAnimationFrame(() => { renderScheduled = false; render(); });
 }
 
+const COARSE = 2.5; // how much bigger the smallest shapes are while moving
+
 // Shapes are drawn all from one level, since H/T/P/F of the same level fit
 // together without gaps. Returns -1 for individual hats.
 function pickDetailLevel(quality) {
@@ -447,6 +469,23 @@ function radialFill(x, y, radius) {
     return g;
 }
 
+// Tree level whose branches get their own colour. Branches too small to draw
+// while the view is moving keep their parent's, so colours never flicker.
+function pickColorLevel() {
+    return Math.max(state.level - state.lineageDepth, pickDetailLevel(COARSE));
+}
+
+function showLineageDepth(colorLevel) {
+    const on = state.colorMode === 'lineage', shown = state.level - colorLevel;
+    inputLineageDepth.disabled = !on;
+    inputLineageDepth.max = state.level + 1;
+    inputLineageDepth.value = state.lineageDepth;
+    lineageDepthValue.textContent = state.lineageDepth;
+    lineageReadout.textContent = !on ? 'only used by the lineage color mode'
+        : shown < state.lineageDepth ? `showing depth ${shown} — zoom in for depth ${state.lineageDepth}`
+        : colorLevel < 0 ? 'each hat has its own shade' : `each level-${colorLevel} branch has its own shade`;
+}
+
 const POLYS_PER_PATH = 20; // much faster than one big path, or one path each
 
 function render() {
@@ -461,9 +500,11 @@ function render() {
     const midX = W / 2 + state.pan.x, midY = H / 2 + state.pan.y;
     const halfW = state.width * scale / 2, halfH = state.height * scale / 2;
     const [ox, oy] = originFor(state.level);
-    const detail = pickDetailLevel((coarseFrame || state.fastMode) ? 2.5 : 1);
+    const detail = pickDetailLevel((coarseFrame || state.fastMode) ? COARSE : 1);
     const outlineHats = detail < 0 && H1_HAT.r * scale > 7;
 
+    const byLineage = state.colorMode === 'lineage', colorLevel = pickColorLevel();
+    showLineageDepth(colorLevel);
     let fill = '#38bdf8';
     if (state.colorMode === 'radial') fill = radialFill(midX, midY, Math.hypot(halfW, halfH));
     ctx.strokeStyle = 'rgba(2, 6, 23, 0.6)';
@@ -477,14 +518,20 @@ function render() {
         if (outlineHats) ctx.stroke();
         inPath = 0;
     };
-    const visit = (g, level, a, b, c, d, e, f) => {
+    const visit = (g, level, color, a, b, c, d, e, f) => {
         const x = a * g.mx + b * g.my + c, y = d * g.mx + e * g.my + f, r = g.r * scale;
         if (x + r < 0 || x - r > W || y + r < 0 || y - r > H) return;
         const dx = Math.abs(x - midX), dy = Math.abs(y - midY);
         if (dx - r >= halfW || dy - r >= halfH) return;
+        if (byLineage && level === colorLevel) {
+            flush();
+            fill = `hsl(${color[0].toFixed(1)}, ${color[1].toFixed(1)}%, ${color[2].toFixed(1)}%)`;
+        }
         if (level > detail) {
-            for (const { T, geom } of g.children) {
-                visit(geom, level - 1, a * T[0] + b * T[3], a * T[1] + b * T[4], a * T[2] + b * T[5] + c,
+            const recolor = byLineage && level > colorLevel, n = g.children.length;
+            for (let i = 0; i < n; i++) {
+                const { T, geom } = g.children[i];
+                visit(geom, level - 1, recolor ? childColor(color, i, n, state.level - level + 1) : color, a * T[0] + b * T[3], a * T[1] + b * T[4], a * T[2] + b * T[5] + c,
                     d * T[0] + e * T[3], d * T[1] + e * T[4], d * T[2] + e * T[5] + f);
             }
             return;
@@ -504,11 +551,10 @@ function render() {
         if (++inPath >= POLYS_PER_PATH) flush();
     };
 
-    // The root always has 10 children; each is one lineage colour.
+    // The root always has 10 children; each starts one colour family.
     const left = midX - ox * state.zoom, top = midY - oy * state.zoom;
     LEVELS[state.level].root.children.forEach(({ T, geom }, tag) => {
-        if (state.colorMode === 'lineage') fill = LINEAGE_COLORS[tag];
-        visit(geom, state.level - 1, scale * T[0], scale * T[1], scale * T[2] + left,
+        visit(geom, state.level - 1, LINEAGE_HSL[tag], scale * T[0], scale * T[1], scale * T[2] + left,
             scale * T[3], scale * T[4], scale * T[5] + top);
         flush();
     });
@@ -654,14 +700,15 @@ function cropChanged(moving) {
 
 function setLevel(level, opts = {}) {
     state.level = level;
+    state.lineageDepth = Math.min(state.lineageDepth, level + 1);
     const n = LEVELS[level].nMax;
-    inputWidth.max = inputHeight.max = Math.max(4000, n * 2, state.width, state.height);
     inputCx.max = inputCy.max = Math.max(2000, n);
     inputCx.min = inputCy.min = -inputCx.max;
     if (opts.jumpToEdge) {
         state.width = state.height = n;
         state.aspectX = state.aspectY = 1;
     }
+    inputWidth.max = inputHeight.max = Math.max(4000, n * 2, state.width, state.height);
     showCropSize();
     inputCx.value = state.centerX; inputCy.value = state.centerY;
     cropChanged(false);
@@ -740,6 +787,7 @@ function setupEvents() {
     btnCenterReset.onclick = () => { inputCxNum.value = 0; inputCyNum.value = 0; syncCenter(); };
 
     selectColorMode.onchange = () => { state.colorMode = selectColorMode.value; scheduleRender(); };
+    inputLineageDepth.oninput = () => { state.lineageDepth = Number(inputLineageDepth.value); scheduleRender(); };
     inputFastMode.onchange = () => { state.fastMode = inputFastMode.checked; scheduleRender(); };
     btnFit.onclick = fitView;
 

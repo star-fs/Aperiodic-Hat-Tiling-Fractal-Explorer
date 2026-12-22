@@ -57,6 +57,11 @@ The sidebar is ordered top-to-bottom the way you'll actually use it:
    - *Lineage*: colors each tile by which of the top-level supertile's
      10 branches it descended from. This is the most explanatory view —
      it makes the recursive substitution structure directly visible.
+     **Lineage depth** goes further down the tree: at depth 2 each of
+     those branches is split into its own children, at depth 3 their
+     children, and so on down to single hats. Each branch is a shade of its
+     parent's color, so the 10 families stay recognizable. Branches too
+     small to see keep their parent's color until you zoom in.
    - *Radial gradient*: colors by distance from the crop center.
    - *Solid*: no coloring, useful when you just want to see the raw
      silhouette.
