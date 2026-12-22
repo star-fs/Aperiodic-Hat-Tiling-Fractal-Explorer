@@ -217,15 +217,18 @@ function annotate(geom) {
     if (!geom.children.length) {
         geom.hull = convexHull(geom.shape);
         geom.count = 1;
+        geom.mirrored = geom === H1_HAT ? 1 : 0;
         // Hats are cropped by the mean of their vertices, so centre on that.
         geom.mx = geom.shape.reduce((s, p) => s + p[0], 0) / geom.shape.length;
         geom.my = geom.shape.reduce((s, p) => s + p[1], 0) / geom.shape.length;
     } else {
         const pts = [];
         geom.count = 0;
+        geom.mirrored = 0;
         for (const ch of geom.children) {
             annotate(ch.geom);
             geom.count += ch.geom.count;
+            geom.mirrored += ch.geom.mirrored;
             for (const p of ch.geom.hull) pts.push(hatTransPt(ch.T, p));
         }
         geom.hull = convexHull(pts);
@@ -404,6 +407,10 @@ const lineageDepthValue = document.getElementById('lineage-depth-value');
 const lineageReadout = document.getElementById('lineage-readout');
 const inputFastMode = document.getElementById('input-fast-mode');
 const btnFit = document.getElementById('btn-fit');
+const inputTwin = document.getElementById('input-twin');
+const inputRings = document.getElementById('input-rings'), ringsValue = document.getElementById('rings-value');
+const twinReadout = document.getElementById('twin-readout');
+const inputMorph = document.getElementById('input-morph'), morphReadout = document.getElementById('morph-readout');
 
 // ---- Viewport ----
 
@@ -489,6 +496,8 @@ function showLineageDepth(colorLevel) {
 const POLYS_PER_PATH = 20; // much faster than one big path, or one path each
 
 function render() {
+    if (renderPatch()) return;
+    hidden.shown = null;
     const t0 = performance.now();
     const W = canvas.width, H = canvas.height;
     ctx.fillStyle = '#020617';
@@ -505,6 +514,12 @@ function render() {
 
     const byLineage = state.colorMode === 'lineage', colorLevel = pickColorLevel();
     showLineageDepth(colorLevel);
+    const byMirror = state.colorMode === 'mirrored';
+    // Zoomed out, the mirrored hats go on top of dim patches one by one, unless
+    // there are too many; then each patch is shaded by its share of them.
+    const inView = Math.min(1, W / (2 * halfW)) * Math.min(1, H / (2 * halfH));
+    const overlay = byMirror && detail >= 0 && !coarseFrame &&
+        state.crop.count * inView * LEVELS[state.level].root.mirrored / LEVELS[state.level].count <= MIRROR_LIMIT;
     let fill = '#38bdf8';
     if (state.colorMode === 'radial') fill = radialFill(midX, midY, Math.hypot(halfW, halfH));
     ctx.strokeStyle = 'rgba(2, 6, 23, 0.6)';
@@ -537,6 +552,11 @@ function render() {
             return;
         }
         if (dx >= halfW || dy >= halfH) return;
+        if (byMirror) {
+            // A patch is shaded by the share of its hats that are mirrored.
+            const next = detail < 0 ? (g.mirrored ? MIRROR_COLOR : PLAIN_COLOR) : overlay ? PLAIN_COLOR : mirrorShade(g);
+            if (next !== fill) { flush(); fill = next; }
+        }
         if (!inPath) ctx.beginPath();
         const s = g.shape;
         // Patches grow by about half a pixel, or antialiasing leaves hairline
@@ -558,6 +578,7 @@ function render() {
             scale * T[3], scale * T[4], scale * T[5] + top);
         flush();
     });
+    if (overlay) drawMirrored(left, top, scale, midX, midY, halfW, halfH);
 
     ctx.strokeStyle = 'rgba(148, 163, 184, 0.5)';
     ctx.lineWidth = 1.5;
@@ -566,6 +587,247 @@ function render() {
     const zoomText = state.zoom < 0.01 ? state.zoom.toExponential(1) : state.zoom.toFixed(2);
     statusBar.textContent = `level ${state.level} — ${drawn.toLocaleString()} ` +
         `${detail < 0 ? 'hats' : `level-${detail} patches`} drawn in ${(performance.now() - t0).toFixed(0)} ms — zoom ${zoomText}x`;
+}
+
+const MIRROR_LIMIT = 100000;
+
+// Every mirrored hat in the crop, skipping branches that are out of sight.
+function drawMirrored(left, top, scale, midX, midY, halfW, halfH) {
+    const W = canvas.width, H = canvas.height;
+    let inPath = 0;
+    ctx.fillStyle = MIRROR_COLOR;
+    const visit = (g, a, b, c, d, e, f) => {
+        if (!g.mirrored) return;
+        const x = a * g.mx + b * g.my + c, y = d * g.mx + e * g.my + f, r = g.r * scale;
+        if (x + r < 0 || x - r > W || y + r < 0 || y - r > H) return;
+        const dx = Math.abs(x - midX), dy = Math.abs(y - midY);
+        if (dx - r >= halfW || dy - r >= halfH) return;
+        if (g.children.length) {
+            for (const { T, geom } of g.children) {
+                visit(geom, a * T[0] + b * T[3], a * T[1] + b * T[4], a * T[2] + b * T[5] + c,
+                    d * T[0] + e * T[3], d * T[1] + e * T[4], d * T[2] + e * T[5] + f);
+            }
+            return;
+        }
+        if (dx >= halfW || dy >= halfH) return;
+        if (!inPath) ctx.beginPath();
+        const k = Math.max(1, 1.5 / r); // never so small that it vanishes
+        g.shape.forEach(([u, v], i) => ctx[i ? 'lineTo' : 'moveTo'](
+            (a * u + b * v + c - x) * k + x, (d * u + e * v + f - y) * k + y));
+        ctx.closePath();
+        if (++inPath >= POLYS_PER_PATH) { ctx.fill(); inPath = 0; }
+    };
+    visit(LEVELS[state.level].root, scale, 0, left, 0, scale, top);
+    if (inPath) ctx.fill();
+}
+
+function mirrorShade(g) {
+    const t = Math.min(1, g.mirrored / g.count / 0.25);
+    const [a, b] = [PLAIN_COLOR, MIRROR_COLOR].map(hex => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16)));
+    return `rgb(${a.map((v, i) => Math.round(v + (b[i] - v) * t)).join()})`;
+}
+
+// ---- Patch drawing (find my twin, morphing) ----
+
+// The hats in the crop and around the view. While morphed, the patch is kept
+// as it was, so panning and zooming move over one fixed piece of tiling.
+function currentPatch() {
+    const morphed = hidden.angle !== HAT_ANGLE;
+    const colorLevel = Math.max(state.level - state.lineageDepth, -1);
+    const content = [state.level, state.width, state.height, state.centerX, state.centerY, colorLevel].join();
+    const span = hidden.pattern ? hidden.pattern.span : 4;
+    const view = [state.zoom, state.pan.x, state.pan.y, canvas.width, canvas.height, span].join();
+    const old = hidden.patch;
+    if (old && old.content === content && (morphed || old.view === view)) return old;
+
+    const [ox, oy] = originFor(state.level);
+    const halfW = state.width / 2, halfH = state.height / 2; // tree units
+    const cx = ox / SCALE - state.pan.x / (SCALE * state.zoom), cy = oy / SCALE - state.pan.y / (SCALE * state.zoom);
+    // Room for twins that reach past the edge, or for a morph to move into.
+    const grow = morphed ? 1.5 : 1;
+    const vw = canvas.width / 2 / (SCALE * state.zoom) * grow + span;
+    const vh = canvas.height / 2 / (SCALE * state.zoom) * grow + span;
+    const hats = collectHats(state.level, (x, y, r) =>
+        Math.abs(x - cx) < vw + r && Math.abs(y - cy) < vh + r &&
+        Math.abs(x - ox / SCALE) < halfW + span + r && Math.abs(y - oy / SCALE) < halfH + span + r,
+        PATCH_LIMIT, colorLevel);
+    hidden.patch = { content, view, hats, cx, cy };
+    return hidden.patch;
+}
+
+// Draws from the hat list. Returns false to leave the frame to the tree
+// renderer: nothing needs the list, or there are too many hats to list.
+function renderPatch() {
+    const morphed = hidden.angle !== HAT_ANGLE;
+    if (!morphed && !(hidden.twin && hidden.pattern)) return false;
+    // Listing hats is too slow to do on every frame of a drag.
+    if (!morphed && coarseFrame) return false;
+    const t0 = performance.now();
+    const patch = currentPatch(), hats = patch.hats;
+    if (!hats || !hats.length) {
+        setTwinReadout(hidden.pattern ? 'zoom in to search: too many hats in view' : null);
+        setMorphReadout(morphed ? 'zoom in to morph: too many hats in view' : null);
+        return false;
+    }
+
+    const W = canvas.width, H = canvas.height, scale = SCALE * state.zoom;
+    const midX = W / 2 + state.pan.x, midY = H / 2 + state.pan.y;
+    const [ox, oy] = originFor(state.level);
+    // Crop membership goes by the hat's real place, so morphing keeps the set.
+    const mean = HAT_OUTLINE.reduce((s, p) => hatAdd2(s, hatScl2(p, 1 / HAT_OUTLINE.length)), [0, 0]);
+    const inCrop = h => {
+        const [x, y] = hatPoint(h, mean);
+        return Math.abs(x * SCALE - ox) < state.width * SCALE / 2 && Math.abs(y * SCALE - oy) < state.height * SCALE / 2;
+    };
+
+    let outline = hatOutline14(), origins = null;
+    if (morphed) {
+        if (!patch.order) {
+            let start = 0, best = Infinity;
+            hats.forEach((h, i) => {
+                const d = Math.hypot(h.x - patch.cx, h.y - patch.cy);
+                if (d < best) { best = d; start = i; }
+            });
+            patch.order = linkPatch(hats, start);
+        }
+        outline = tileOutline(hidden.angle);
+        origins = morphOrigins(hats, patch.order, outline);
+    }
+
+    const twins = hidden.pattern && hidden.twin ? findTwins(hats, hidden.pattern, inCrop) : null;
+    const radial = state.colorMode === 'radial'
+        ? radialFill(midX, midY, Math.hypot(state.width, state.height) * scale / 2) : null;
+
+    ctx.fillStyle = '#020617';
+    ctx.fillRect(0, 0, W, H);
+    ctx.strokeStyle = 'rgba(2, 6, 23, 0.6)';
+    ctx.lineWidth = Math.min(1.5, H1_HAT.r * scale * 0.06);
+
+    const shown = [], heads = new Set(twins ? twins.heads : []);
+    hats.forEach((h, i) => {
+        if (!inCrop(h)) return;
+        const [x, y] = origins ? origins[i] : [h.x, h.y];
+        const pts = outline.map(([u, v]) => [
+            midX + (h.a * u + h.b * v + x) * scale - ox * state.zoom,
+            midY + (h.d * u + h.e * v + y) * scale - oy * state.zoom
+        ]);
+        if (pts.every(p => p[0] < 0) || pts.every(p => p[0] > W) || pts.every(p => p[1] < 0) || pts.every(p => p[1] > H)) return;
+        shown.push({ hat: h, pts });
+        ctx.beginPath();
+        pts.forEach((p, k) => ctx[k ? 'lineTo' : 'moveTo'](p[0], p[1]));
+        ctx.closePath();
+        const c = h.color;
+        ctx.fillStyle = state.colorMode === 'mirrored' ? (h.mirrored ? MIRROR_COLOR : PLAIN_COLOR)
+            : radial || (state.colorMode === 'solid' ? '#38bdf8' : `hsl(${c[0]}, ${c[1]}%, ${c[2]}%)`);
+        if (twins) ctx.globalAlpha = twins.members.has(i) ? 1 : 0.18;
+        ctx.fill();
+        if (H1_HAT.r * scale > 7) ctx.stroke();
+        ctx.globalAlpha = 1;
+        if (heads.has(i)) {
+            ctx.save();
+            ctx.fillStyle = '#ffffff';
+            const m = pts.reduce((s, p) => hatAdd2(s, hatScl2(p, 1 / pts.length)), [0, 0]);
+            ctx.beginPath();
+            ctx.arc(m[0], m[1], Math.max(1.5, H1_HAT.r * scale * 0.18), 0, 2 * Math.PI);
+            ctx.fill();
+            ctx.restore();
+        }
+    });
+    hidden.shown = shown;
+
+    if (!morphed) {
+        ctx.strokeStyle = 'rgba(148, 163, 184, 0.5)';
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(midX - state.width * scale / 2, midY - state.height * scale / 2,
+            state.width * scale, state.height * scale);
+    }
+    showLineageDepth(Math.max(state.level - state.lineageDepth, -1));
+    if (twins) {
+        const n = twins.heads.length, size = hidden.pattern.parts.length;
+        setTwinReadout(`${size} hat${size > 1 ? 's' : ''} in the pattern, ${n.toLocaleString()} cop${n === 1 ? 'y' : 'ies'} found near this view`);
+    }
+    setMorphReadout(morphed ? `morphing a fixed patch of ${hats.length.toLocaleString()} hats; return to Hat to explore further` : null);
+    statusBar.textContent = `level ${state.level} — ${shown.length.toLocaleString()} hats drawn in ${(performance.now() - t0).toFixed(0)} ms`;
+    return true;
+}
+
+// ---- Hidden structure controls ----
+
+function setTwinReadout(text) {
+    twinReadout.textContent = !hidden.twin ? '' : text || 'click a hat';
+}
+
+function setMorphReadout(text) {
+    const a = hidden.angle;
+    const name = { 0: 'Tile(1, 0), the comet', 30: 'the turtle', 45: 'Tile(1, 1), the spectre\'s base', 60: 'the hat', 90: 'Tile(0, 1), the chevron' }[a];
+    morphReadout.textContent = `${name || `${a}°`}${text ? ` — ${text}` : ''}`;
+}
+
+function clearTwin() {
+    hidden.ref = hidden.pattern = null;
+    setTwinReadout(null);
+    scheduleRender();
+}
+
+function setMorph(angle) {
+    hidden.angle = angle;
+    inputMorph.value = angle;
+    if (angle === HAT_ANGLE) hidden.patch = null;
+    setMorphReadout(null);
+    scheduleRender();
+}
+
+// Picks the hat under a canvas point as the one to find twins of.
+function pickHat(px, py) {
+    let shown = hidden.shown;
+    if (!shown) { // the tree renderer drew this frame: list the hats here
+        const scale = SCALE * state.zoom, [ox, oy] = originFor(state.level);
+        const wx = (px - canvas.width / 2 - state.pan.x) / scale + ox / SCALE;
+        const wy = (py - canvas.height / 2 - state.pan.y) / scale + oy / SCALE;
+        if (Math.abs(wx - ox / SCALE) >= state.width / 2 || Math.abs(wy - oy / SCALE) >= state.height / 2) return;
+        const near = collectHats(state.level, (x, y, r) => Math.hypot(x - wx, y - wy) < r, PATCH_LIMIT,
+            Math.max(state.level - state.lineageDepth, -1)) || [];
+        shown = near.map(hat => ({ hat, pts: HAT_OUTLINE.map(p => hatPoint(hat, p)) }));
+        px = wx; py = wy;
+    }
+    const inside = pts => {
+        let hit = false;
+        for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+            const [ax, ay] = pts[i], [bx, by] = pts[j];
+            if ((ay > py) !== (by > py) && px < (bx - ax) * (py - ay) / (by - ay) + ax) hit = !hit;
+        }
+        return hit;
+    };
+    const found = shown.find(s => inside(s.pts));
+    if (!found) return;
+    hidden.ref = found.hat;
+    hidden.pattern = patternFor(state.level, found.hat, hidden.rings);
+    scheduleRender();
+}
+
+function setupHiddenControls() {
+    inputTwin.onchange = () => {
+        hidden.twin = inputTwin.checked;
+        if (!hidden.twin) clearTwin(); else { setTwinReadout(null); scheduleRender(); }
+    };
+    inputRings.oninput = () => {
+        hidden.rings = Number(inputRings.value);
+        ringsValue.textContent = hidden.rings;
+        if (hidden.ref) hidden.pattern = patternFor(state.level, hidden.ref, hidden.rings);
+        scheduleRender();
+    };
+    inputMorph.oninput = () => setMorph(Number(inputMorph.value));
+    document.querySelectorAll('[data-angle]').forEach(b => { b.onclick = () => setMorph(Number(b.dataset.angle)); });
+
+    let down = null;
+    canvas.addEventListener('mousedown', e => { down = [e.clientX, e.clientY]; });
+    canvas.addEventListener('mouseup', e => {
+        // A click, not the end of a drag.
+        if (!hidden.twin || !down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 4) return;
+        const box = canvas.getBoundingClientRect();
+        pickHat(e.clientX - box.left, e.clientY - box.top);
+    });
+    setMorphReadout(null);
 }
 
 // ---- Coverage curve ----
@@ -675,6 +937,7 @@ function updateDiagnostics() {
     diagnosticsEl.textContent =
 `level:            ${state.level}
 raw hat count:    ${L.count.toLocaleString()}
+mirrored hats:    ${(100 * L.root.mirrored / L.count).toFixed(1)}% of them
 raw bbox (w x h): ${Math.floor(L.w)} x ${Math.floor(L.h)} px
 raw minDim:       ${L.minDim.toFixed(1)} px
 level Nmax:       ${L.nMax}  (edge of this level's usable range)
@@ -703,6 +966,8 @@ function cropChanged(moving) {
 let sweepLevel = null;
 
 function setLevel(level, opts = {}) {
+    if (level !== state.level) hidden.ref = hidden.pattern = hidden.patch = null;
+    setTwinReadout(null);
     state.level = level;
     state.lineageDepth = Math.min(state.lineageDepth, level + 1);
     const n = LEVELS[level].nMax;
@@ -869,6 +1134,7 @@ function stopSweep() {
 function init() {
     buildLevelButtons();
     setupEvents();
+    setupHiddenControls();
     resizeCanvas();
     setLevel(state.level);
 }

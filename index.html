@@ -101,6 +101,7 @@
                         <option value="lineage">Lineage (recursion branch)</option>
                         <option value="radial">Radial gradient (distance from center)</option>
                         <option value="solid">Solid</option>
+                        <option value="mirrored">Mirrored hats</option>
                     </select>
                 </label>
                 <label>
@@ -111,6 +112,30 @@
                 <label class="checkbox-label">
                     <input type="checkbox" id="input-fast-mode"> Fast mode (always draw coarser patches)
                 </label>
+            </section>
+
+            <section class="control-group">
+                <h3>Hidden structure</h3>
+                <label class="checkbox-label">
+                    <input type="checkbox" id="input-twin"> Find my twin (click a hat)
+                </label>
+                <label>
+                    Rings of neighbors: <input type="range" id="input-rings" min="0" max="5" value="1">
+                    <span id="rings-value">1</span>
+                </label>
+                <div class="readout" id="twin-readout"></div>
+                <label>
+                    Morph the tile: <input type="range" id="input-morph" min="0" max="90" value="60">
+                </label>
+                <div class="button-row">
+                    <button data-angle="0">Comet</button>
+                    <button data-angle="30">Turtle</button>
+                    <button data-angle="45">Tile(1,1)</button>
+                    <button data-angle="60">Hat</button>
+                    <button data-angle="90">Chevron</button>
+                </div>
+                <div class="readout" id="morph-readout"></div>
+                <p class="blurb">Mirrored hats are under Rendering &rarr; Color mode.</p>
             </section>
 
             <section class="control-group">
@@ -135,6 +160,7 @@
             </section>
         </main>
     </div>
+    <script src="structure.js"></script>
     <script src="app.js"></script>
 </body>
 </html>

@@ -68,10 +68,23 @@ The sidebar is ordered top-to-bottom the way you'll actually use it:
    - *Radial gradient*: colors by distance from the crop center.
    - *Solid*: no coloring, useful when you just want to see the raw
      silhouette.
+   - *Mirrored hats*: picks out the flipped copies the hat can't do
+     without. Zoomed so far out that there are over 100,000 to draw, or
+     while the view is moving, patches are shaded by their share of them.
 
    **Fast mode** always draws the coarser patches normally used only
    while the view is moving.
-7. **Diagnostics** — live numbers backing everything above: the raw
+7. **Hidden structure**
+   - **Find my twin**: tick it and click a hat. Every copy of that hat
+     with the same neighbors, out to the chosen number of rings, stays lit;
+     a white dot marks the matching hat in each. Add rings and watch the
+     copies thin out. It searches the hats around the view, up to 60,000.
+   - **Morph the tile**: the hat is Tile(1, √3) in a family Tile(a, b) set
+     by two edge lengths. The slider changes them while the tiles stay
+     joined the same way. It morphs the patch in view when you start, so
+     pick your spot first. The ends (comet, chevron) can also tile
+     periodically, and Tile(1, 1) is the basis of the "spectre".
+8. **Diagnostics** — live numbers backing everything above: the raw
    supertile's bounding box and `Nmax`, the current crop's tile count,
    and its *coverage* — how much of the crop is covered by tiles.
 
