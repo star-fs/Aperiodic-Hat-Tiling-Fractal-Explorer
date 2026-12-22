@@ -117,6 +117,15 @@
             <section class="control-group">
                 <h3>Hidden structure</h3>
                 <label class="checkbox-label">
+                    <input type="checkbox" id="input-auto-zoom" checked> Zoom in automatically
+                </label>
+                <div class="readout">Show me:</div>
+                <div class="button-row">
+                    <button data-show="mirrored">Mirrors</button>
+                    <button data-show="twin">Twins</button>
+                    <button data-show="morph">Morphing</button>
+                </div>
+                <label class="checkbox-label">
                     <input type="checkbox" id="input-twin"> Find my twin (click a hat)
                 </label>
                 <label>
@@ -127,6 +136,11 @@
                 <label>
                     Morph the tile: <input type="range" id="input-morph" min="0" max="90" value="60">
                 </label>
+                <canvas id="tile-preview" role="img" aria-label="The current tile shape"></canvas>
+                <p class="blurb">The <span class="edge-a">yellow</span> and <span class="edge-b">pink</span> edges are the two lengths being changed.</p>
+                <div class="button-row">
+                    <button id="btn-morph-play">Play</button>
+                </div>
                 <div class="button-row">
                     <button data-angle="0">Comet</button>
                     <button data-angle="30">Turtle</button>
@@ -148,6 +162,7 @@
             <div id="viewport-container">
                 <canvas id="viewport"></canvas>
                 <div id="status-bar"></div>
+                <div id="canvas-hint" role="status" hidden></div>
             </div>
             <section id="curve-panel">
                 <header>

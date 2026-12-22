@@ -74,7 +74,10 @@ The sidebar is ordered top-to-bottom the way you'll actually use it:
 
    **Fast mode** always draws the coarser patches normally used only
    while the view is moving.
-7. **Hidden structure**
+7. **Hidden structure** — start with the **Show me** buttons, which set up
+   a view for each feature. A line over the canvas says what to do next.
+   With **Zoom in automatically** ticked, turning on twins or morphing
+   while hats are too small to see zooms in for you.
    - **Find my twin**: tick it and click a hat. Every copy of that hat
      with the same neighbors, out to the chosen number of rings, stays lit;
      a white dot marks the matching hat in each. Add rings and watch the
@@ -82,7 +85,8 @@ The sidebar is ordered top-to-bottom the way you'll actually use it:
    - **Morph the tile**: the hat is Tile(1, √3) in a family Tile(a, b) set
      by two edge lengths. The slider changes them while the tiles stay
      joined the same way. It morphs the patch in view when you start, so
-     pick your spot first. The ends (comet, chevron) can also tile
+     pick your spot first. A preview shows one tile with its two edge
+     lengths colored, and **Play** runs through the family. The ends (comet, chevron) can also tile
      periodically, and Tile(1, 1) is the basis of the "spectre".
 8. **Diagnostics** — live numbers backing everything above: the raw
    supertile's bounding box and `Nmax`, the current crop's tile count,

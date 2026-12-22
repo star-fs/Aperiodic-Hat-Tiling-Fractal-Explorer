@@ -411,6 +411,9 @@ const inputTwin = document.getElementById('input-twin');
 const inputRings = document.getElementById('input-rings'), ringsValue = document.getElementById('rings-value');
 const twinReadout = document.getElementById('twin-readout');
 const inputMorph = document.getElementById('input-morph'), morphReadout = document.getElementById('morph-readout');
+const btnMorphPlay = document.getElementById('btn-morph-play'), previewCanvas = document.getElementById('tile-preview');
+const canvasHint = document.getElementById('canvas-hint');
+const inputAutoZoom = document.getElementById('input-auto-zoom');
 
 // ---- Viewport ----
 
@@ -496,7 +499,7 @@ function showLineageDepth(colorLevel) {
 const POLYS_PER_PATH = 20; // much faster than one big path, or one path each
 
 function render() {
-    if (renderPatch()) return;
+    if (renderPatch()) { hidden.shaded = false; updateHint(); return; }
     hidden.shown = null;
     const t0 = performance.now();
     const W = canvas.width, H = canvas.height;
@@ -578,6 +581,7 @@ function render() {
             scale * T[3], scale * T[4], scale * T[5] + top);
         flush();
     });
+    hidden.shaded = byMirror && detail >= 0 && !overlay && !coarseFrame;
     if (overlay) drawMirrored(left, top, scale, midX, midY, halfW, halfH);
 
     ctx.strokeStyle = 'rgba(148, 163, 184, 0.5)';
@@ -587,6 +591,7 @@ function render() {
     const zoomText = state.zoom < 0.01 ? state.zoom.toExponential(1) : state.zoom.toFixed(2);
     statusBar.textContent = `level ${state.level} — ${drawn.toLocaleString()} ` +
         `${detail < 0 ? 'hats' : `level-${detail} patches`} drawn in ${(performance.now() - t0).toFixed(0)} ms — zoom ${zoomText}x`;
+    updateHint();
 }
 
 const MIRROR_LIMIT = 100000;
@@ -638,7 +643,8 @@ function currentPatch() {
     const span = hidden.pattern ? hidden.pattern.span : 4;
     const view = [state.zoom, state.pan.x, state.pan.y, canvas.width, canvas.height, span].join();
     const old = hidden.patch;
-    if (old && old.content === content && (morphed || old.view === view)) return old;
+    // An empty one (too many hats) is retried as soon as the view changes.
+    if (old && old.content === content && (morphed && old.hats || old.view === view)) return old;
 
     const [ox, oy] = originFor(state.level);
     const halfW = state.width / 2, halfH = state.height / 2; // tree units
@@ -664,6 +670,7 @@ function renderPatch() {
     if (!morphed && coarseFrame) return false;
     const t0 = performance.now();
     const patch = currentPatch(), hats = patch.hats;
+    hidden.tooMany = !hats;
     if (!hats || !hats.length) {
         setTwinReadout(hidden.pattern ? 'zoom in to search: too many hats in view' : null);
         setMorphReadout(morphed ? 'zoom in to morph: too many hats in view' : null);
@@ -743,7 +750,7 @@ function renderPatch() {
     }
     showLineageDepth(Math.max(state.level - state.lineageDepth, -1));
     if (twins) {
-        const n = twins.heads.length, size = hidden.pattern.parts.length;
+        const n = hidden.found = twins.heads.length, size = hidden.pattern.parts.length;
         setTwinReadout(`${size} hat${size > 1 ? 's' : ''} in the pattern, ${n.toLocaleString()} cop${n === 1 ? 'y' : 'ies'} found near this view`);
     }
     setMorphReadout(morphed ? `morphing a fixed patch of ${hats.length.toLocaleString()} hats; return to Hat to explore further` : null);
@@ -763,6 +770,108 @@ function setMorphReadout(text) {
     morphReadout.textContent = `${name || `${a}°`}${text ? ` — ${text}` : ''}`;
 }
 
+// One line over the canvas saying what to do, or what is being shown.
+function updateHint() {
+    let text = '';
+    if (hidden.angle !== HAT_ANGLE) {
+        text = hidden.tooMany ? 'Zoom in to morph the tiles'
+            : 'The tiles change shape but stay joined the same way. Press Hat to go back';
+    } else if (hidden.twin) {
+        text = !hidden.pattern ? 'Click any hat to find its twins'
+            : hidden.tooMany ? 'Zoom in to search for twins'
+            : 'Lit groups are identical. Add rings to make them rarer, or click another hat';
+    } else if (state.colorMode === 'mirrored') {
+        text = hidden.shaded ? 'Shaded by share of flipped hats. Zoom in to see each one'
+            : 'Yellow hats are flipped copies. Notice how evenly they are spread';
+    }
+    canvasHint.textContent = text;
+    canvasHint.hidden = !text;
+}
+
+// ---- Tile preview and animation ----
+
+// One tile on its own, with its two edge lengths in two colors.
+function drawPreview() {
+    const c = previewCanvas.getContext('2d'), dpr = window.devicePixelRatio || 1;
+    const w = previewCanvas.clientWidth, h = previewCanvas.clientHeight;
+    previewCanvas.width = Math.round(w * dpr);
+    previewCanvas.height = Math.round(h * dpr);
+    c.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const pts = tileOutline(hidden.angle), box = boxOf(pts), k = h / 7;
+    const at = ([x, y]) => [w / 2 + (x - (box.minX + box.maxX) / 2) * k, h / 2 + (y - (box.minY + box.maxY) / 2) * k];
+    c.beginPath();
+    pts.forEach((p, i) => c[i ? 'lineTo' : 'moveTo'](...at(p)));
+    c.closePath();
+    c.fillStyle = '#1e3a5f';
+    c.fill();
+    c.lineWidth = 3;
+    c.lineCap = 'round';
+    const hat = hatOutline14();
+    pts.forEach((p, i) => {
+        const j = (i + 1) % pts.length;
+        c.strokeStyle = Math.hypot(...hatSub2(hat[j], hat[i])) < 1.5 ? '#facc15' : '#f472b6';
+        c.beginPath();
+        c.moveTo(...at(p));
+        c.lineTo(...at(pts[j]));
+        c.stroke();
+    });
+}
+
+function stopMorph() {
+    clearTimeout(hidden.play);
+    hidden.play = null;
+    btnMorphPlay.textContent = 'Play';
+}
+
+// Runs from comet to chevron and back, resting on each named shape.
+function playMorph() {
+    btnMorphPlay.textContent = 'Pause';
+    const tick = () => {
+        if (hidden.angle >= 90) hidden.playStep = -1;
+        if (hidden.angle <= 0) hidden.playStep = 1;
+        setMorph(hidden.angle + hidden.playStep);
+        hidden.play = setTimeout(tick, [0, 30, 45, 60, 90].includes(hidden.angle) ? 900 : 50);
+    };
+    tick();
+}
+
+const HAT_SEEN_PX = 12; // hat radius on screen that is easy to make out
+
+// Brings hats up to a visible size, if allowed. Called when a feature is
+// switched on, never per frame, so it doesn't fight the user's own zooming.
+function autoZoom() {
+    const want = HAT_SEEN_PX / (H1_HAT.r * SCALE);
+    if (!inputAutoZoom.checked || state.zoom >= want) return;
+    zoomAt(canvas.width / 2, canvas.height / 2, want / state.zoom);
+    scheduleRender();
+}
+
+// ---- "Show me" ----
+
+// Sets up a view where the feature can be seen straight away.
+function showMe(what) {
+    stopSweep();
+    stopMorph();
+    setMorph(HAT_ANGLE);
+    inputTwin.checked = hidden.twin = what === 'twin';
+    clearTwin();
+    selectColorMode.value = state.colorMode = what === 'mirrored' ? 'mirrored' : 'lineage';
+    state.centerX = state.centerY = 0;
+    inputCxNum.value = inputCyNum.value = 0;
+    setLevel(3, { jumpToEdge: true });
+    if (what === 'twin') {
+        if (inputAutoZoom.checked) state.zoom *= 2;
+        inputRings.value = 3;
+        inputRings.oninput();
+        hidden.shown = null; // the last frame was of another view
+        pickHat(canvas.width / 2, canvas.height / 2);
+    } else if (what === 'morph') {
+        if (inputAutoZoom.checked) state.zoom *= 4;
+        playMorph();
+    }
+    scheduleRender();
+}
+
 function clearTwin() {
     hidden.ref = hidden.pattern = null;
     setTwinReadout(null);
@@ -770,10 +879,12 @@ function clearTwin() {
 }
 
 function setMorph(angle) {
+    if (hidden.angle === HAT_ANGLE && angle !== HAT_ANGLE) autoZoom();
     hidden.angle = angle;
     inputMorph.value = angle;
-    if (angle === HAT_ANGLE) hidden.patch = null;
+    if (angle === HAT_ANGLE && !hidden.play) hidden.patch = null;
     setMorphReadout(null);
+    drawPreview();
     scheduleRender();
 }
 
@@ -808,7 +919,7 @@ function pickHat(px, py) {
 function setupHiddenControls() {
     inputTwin.onchange = () => {
         hidden.twin = inputTwin.checked;
-        if (!hidden.twin) clearTwin(); else { setTwinReadout(null); scheduleRender(); }
+        if (!hidden.twin) clearTwin(); else { autoZoom(); setTwinReadout(null); scheduleRender(); }
     };
     inputRings.oninput = () => {
         hidden.rings = Number(inputRings.value);
@@ -816,8 +927,12 @@ function setupHiddenControls() {
         if (hidden.ref) hidden.pattern = patternFor(state.level, hidden.ref, hidden.rings);
         scheduleRender();
     };
-    inputMorph.oninput = () => setMorph(Number(inputMorph.value));
-    document.querySelectorAll('[data-angle]').forEach(b => { b.onclick = () => setMorph(Number(b.dataset.angle)); });
+    inputMorph.oninput = () => { stopMorph(); setMorph(Number(inputMorph.value)); };
+    document.querySelectorAll('[data-angle]').forEach(b => {
+        b.onclick = () => { stopMorph(); setMorph(Number(b.dataset.angle)); };
+    });
+    btnMorphPlay.onclick = () => hidden.play ? stopMorph() : playMorph();
+    document.querySelectorAll('[data-show]').forEach(b => { b.onclick = () => showMe(b.dataset.show); });
 
     let down = null;
     canvas.addEventListener('mousedown', e => { down = [e.clientX, e.clientY]; });
@@ -828,6 +943,7 @@ function setupHiddenControls() {
         pickHat(e.clientX - box.left, e.clientY - box.top);
     });
     setMorphReadout(null);
+    drawPreview();
 }
 
 // ---- Coverage curve ----
@@ -966,6 +1082,7 @@ function cropChanged(moving) {
 let sweepLevel = null;
 
 function setLevel(level, opts = {}) {
+    if (level !== state.level) stopMorph();
     if (level !== state.level) hidden.ref = hidden.pattern = hidden.patch = null;
     setTwinReadout(null);
     state.level = level;

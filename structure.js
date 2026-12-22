@@ -19,6 +19,11 @@ const hidden = {
     pattern: null, // its neighbourhood, in its own coordinates
     patch: null,
     shown: null,   // what the last frame drew, for hit testing
+    tooMany: false, // too many hats in view to list
+    shaded: false,  // mirrored mode is shading patches, not drawing hats
+    found: 0,       // copies of the pattern in the last search
+    play: null,     // morph animation timer
+    playStep: -1,
 };
 
 // ---- Tile(a, b) ----
