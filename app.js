@@ -698,12 +698,21 @@ function cropChanged(moving) {
     updateDiagnostics();
 }
 
+// The level the sweep limits were last set for, so typed limits survive until
+// the level actually changes.
+let sweepLevel = null;
+
 function setLevel(level, opts = {}) {
     state.level = level;
     state.lineageDepth = Math.min(state.lineageDepth, level + 1);
     const n = LEVELS[level].nMax;
     inputCx.max = inputCy.max = Math.max(2000, n);
     inputCx.min = inputCy.min = -inputCx.max;
+    if (sweepLevel !== level) {
+        sweepLevel = level;
+        inputSweepMin.value = Math.round(n / 2);
+        inputSweepMax.value = n;
+    }
     if (opts.jumpToEdge) {
         state.width = state.height = n;
         state.aspectX = state.aspectY = 1;
@@ -736,6 +745,8 @@ function buildLevelButtons() {
 }
 
 function showCropSize() {
+    // Both sliders share a range, raised to fit, so neither is left clamped.
+    inputWidth.max = inputHeight.max = Math.max(inputWidth.max, state.width, state.height);
     inputWidth.value = state.width; inputWidthNum.value = state.width;
     inputHeight.value = state.height; inputHeightNum.value = state.height;
 }
@@ -767,9 +778,9 @@ function setupEvents() {
     window.addEventListener('resize', resizeCanvas);
 
     inputWidth.oninput = () => syncWidthHeight(Number(inputWidth.value), Number(inputHeightNum.value), true);
-    inputWidthNum.onchange = () => { inputWidth.max = Math.max(inputWidth.max, inputWidthNum.value); syncWidthHeight(Number(inputWidthNum.value), Number(inputHeightNum.value), true); };
+    inputWidthNum.onchange = () => { syncWidthHeight(Number(inputWidthNum.value), Number(inputHeightNum.value), true); };
     inputHeight.oninput = () => syncWidthHeight(Number(inputWidthNum.value), Number(inputHeight.value), false);
-    inputHeightNum.onchange = () => { inputHeight.max = Math.max(inputHeight.max, inputHeightNum.value); syncWidthHeight(Number(inputWidthNum.value), Number(inputHeightNum.value), false); };
+    inputHeightNum.onchange = () => { syncWidthHeight(Number(inputWidthNum.value), Number(inputHeightNum.value), false); };
     inputLockAspect.onchange = () => { state.lockAspect = inputLockAspect.checked; };
 
     const syncCenter = () => {
@@ -791,7 +802,7 @@ function setupEvents() {
     inputFastMode.onchange = () => { state.fastMode = inputFastMode.checked; scheduleRender(); };
     btnFit.onclick = fitView;
 
-    inputSweepStep.oninput = () => sweepStepValue.textContent = inputSweepStep.value;
+    inputSweepStep.oninput = () => sweepStepValue.textContent = inputSweepStep.value + '%';
     inputSweepSpeed.oninput = () => sweepSpeedValue.textContent = inputSweepSpeed.value + 'ms';
     btnPlay.onclick = startSweep;
     btnPause.onclick = stopSweep;
@@ -837,11 +848,13 @@ function startSweep() {
     btnPlay.disabled = true; btnPause.disabled = false;
     const tick = () => {
         const min = Number(inputSweepMin.value), max = Number(inputSweepMax.value);
-        const step = Number(inputSweepStep.value) * state.sweep.direction;
-        let next = state.width + step;
+        // A share of the range, so a pass takes as long on every level.
+        const size = Math.max(1, Math.round(Math.abs(max - min) * Number(inputSweepStep.value) / 100));
+        const step = size * state.sweep.direction;
+        let next = Math.max(state.width, state.height) + step;
         if (next >= max) { next = max; state.sweep.direction = -1; }
         else if (next <= min) { next = min; state.sweep.direction = 1; }
-        syncWidthHeight(next, next, true);
+        setCropSize(next);
         state.sweep.timer = setTimeout(tick, Number(inputSweepSpeed.value));
     };
     tick();

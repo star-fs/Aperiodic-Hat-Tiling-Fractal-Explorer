@@ -78,14 +78,14 @@
                     <button id="btn-pause" disabled>Pause</button>
                 </div>
                 <label>
-                    Sweep min: <input type="number" id="input-sweep-min" value="600">
+                    Sweep min: <input type="number" id="input-sweep-min">
                 </label>
                 <label>
-                    Sweep max: <input type="number" id="input-sweep-max" value="1200">
+                    Sweep max: <input type="number" id="input-sweep-max">
                 </label>
                 <label>
-                    Step / tick: <input type="range" id="input-sweep-step" min="1" max="40" value="6">
-                    <span id="sweep-step-value">6</span>
+                    Step / tick (% of range): <input type="range" id="input-sweep-step" min="0.1" max="10" step="0.1" value="1">
+                    <span id="sweep-step-value">1%</span>
                 </label>
                 <label>
                     Tick (ms): <input type="range" id="input-sweep-speed" min="20" max="500" value="80">

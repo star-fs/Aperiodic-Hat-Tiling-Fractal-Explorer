@@ -51,8 +51,11 @@ The sidebar is ordered top-to-bottom the way you'll actually use it:
 5. **Animate** — press **Play sweep** to continuously resize the crop
    window between **Sweep min/max**, so you can watch the notches
    appear and disappear in real time instead of hunting for them one
-   value at a time. **Step / tick** controls how big a jump each tick
-   makes; **Tick (ms)** controls how fast.
+   value at a time. The limits start at half of the level's `Nmax` and
+   `Nmax` itself, and reset when you change level. The sweep sets the
+   crop's longer side and keeps its proportions. **Step / tick** sets
+   each jump as a percentage of the sweep range (at least one tile);
+   **Tick (ms)** controls how fast.
 6. **Rendering** — three ways to look at the same data:
    - *Lineage*: colors each tile by which of the top-level supertile's
      10 branches it descended from. This is the most explanatory view —
