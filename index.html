@@ -24,11 +24,21 @@
                 <ul class="control-list">
                     <li><strong>Drag:</strong> Pan view</li>
                     <li><strong>Scroll:</strong> Zoom at the cursor</li>
-                    <li><strong>Drag on the curve:</strong> Set crop size</li>
                     <li><strong>Fit button:</strong> reset pan/zoom to crop window</li>
                 </ul>
                 <div class="button-row">
                     <button id="btn-fit">Fit view</button>
+                </div>
+                <label>
+                    Image size:
+                    <select id="select-export-scale">
+                        <option value="1">As on screen</option>
+                        <option value="2" selected>2× larger</option>
+                        <option value="4">4× larger</option>
+                    </select>
+                </label>
+                <div class="button-row">
+                    <button id="btn-export">Export image</button>
                 </div>
             </section>
 
@@ -164,15 +174,6 @@
                 <div id="status-bar"></div>
                 <div id="canvas-hint" role="status" hidden></div>
             </div>
-            <section id="curve-panel">
-                <header>
-                    <h3>Coverage by crop size</h3>
-                    <span class="curve-key"><i class="current"></i><span id="curve-key-current"></span></span>
-                    <span class="curve-key"><i class="next"></i><span id="curve-key-next"></span></span>
-                    <output id="curve-readout"></output>
-                </header>
-                <canvas id="curve" role="img" aria-label="Share of the crop window covered by tiles at each crop size. Drag to set the crop size; the Width and Height controls do the same."></canvas>
-            </section>
         </main>
     </div>
     <script src="structure.js"></script>

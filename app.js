@@ -240,12 +240,11 @@ function annotate(geom) {
     geom.r = geom.children.length ? reach : reach * LEAF_SCALE;
 }
 
-// LEVELS[n] = { root, bbox..., nMax, count }. One spare level is built so the
-// coverage curve can always show what the next level up would give.
+// LEVELS[n] = { root, bbox..., nMax, count }.
 const LEVELS = (function () {
     const out = [];
     let tiles = [HAT_H_INIT, HAT_T_INIT, HAT_P_INIT, HAT_F_INIT];
-    for (let level = 0; level <= MAX_LEVEL + 1; level++) {
+    for (let level = 0; level <= MAX_LEVEL; level++) {
         if (level > 0) tiles = hatConstructMetatiles(hatConstructPatch(...tiles));
         tiles.forEach(annotate);
         const b = boxOf(tiles[0].hull);
@@ -287,40 +286,6 @@ function countInBox(root, ox, oy, halfW, halfH, tol) {
         return n;
     };
     return visit(root, SCALE, 0, -ox, 0, SCALE, -oy);
-}
-
-// Coverage at every crop size at once, in a single walk. Each branch is filed
-// under the crop size that first includes it, splitting only the branches that
-// straddle two bins; a running total then gives the hat count per size.
-// aspectX/aspectY (max 1) hold the crop's proportions fixed.
-function coverageCurve(root, ox, oy, aspectX, aspectY, maxSize, bins) {
-    const hist = new Float64Array(bins);
-    const binPx = maxSize * SCALE / 2 / bins;
-    const rScale = SCALE / Math.min(aspectX, aspectY) / binPx;
-    const visit = (g, a, b, c, d, e, f) => {
-        const u = Math.max(Math.abs(a * g.mx + b * g.my + c) / aspectX,
-            Math.abs(d * g.mx + e * g.my + f) / aspectY) / binPx;
-        const r = g.r * rScale;
-        if (u - r >= bins) return;
-        const bin = Math.floor(u);
-        if (!g.children.length || r < 0.5 || (Math.floor(u - r) === bin && Math.floor(u + r) === bin)) {
-            if (bin < bins) hist[bin] += g.count;
-            return;
-        }
-        for (const { T, geom } of g.children) {
-            visit(geom, a * T[0] + b * T[3], a * T[1] + b * T[4], a * T[2] + b * T[5] + c,
-                d * T[0] + e * T[3], d * T[1] + e * T[4], d * T[2] + e * T[5] + f);
-        }
-    };
-    visit(root, SCALE, 0, -ox, 0, SCALE, -oy);
-    const out = [];
-    let total = 0;
-    for (let i = 0; i < bins; i++) {
-        total += hist[i];
-        const half = (i + 1) * binPx;
-        out.push({ n: (i + 1) * maxSize / bins, coverage: total * HAT_AREA / (4 * half * half * aspectX * aspectY) });
-    }
-    return out;
 }
 
 // ---- App state ----
@@ -384,11 +349,6 @@ const statusBar = document.getElementById('status-bar');
 const diagnosticsEl = document.getElementById('diagnostics');
 const levelButtonsEl = document.getElementById('level-buttons');
 const levelReadoutEl = document.getElementById('level-readout');
-const curveCanvas = document.getElementById('curve');
-const curveCtx = curveCanvas.getContext('2d');
-const curveReadout = document.getElementById('curve-readout');
-const curveKeyCurrent = document.getElementById('curve-key-current');
-const curveKeyNext = document.getElementById('curve-key-next');
 
 const inputWidth = document.getElementById('input-width'), inputWidthNum = document.getElementById('input-width-num');
 const inputHeight = document.getElementById('input-height'), inputHeightNum = document.getElementById('input-height-num');
@@ -407,6 +367,8 @@ const lineageDepthValue = document.getElementById('lineage-depth-value');
 const lineageReadout = document.getElementById('lineage-readout');
 const inputFastMode = document.getElementById('input-fast-mode');
 const btnFit = document.getElementById('btn-fit');
+const btnExport = document.getElementById('btn-export');
+const selectExportScale = document.getElementById('select-export-scale');
 const inputTwin = document.getElementById('input-twin');
 const inputRings = document.getElementById('input-rings'), ringsValue = document.getElementById('rings-value');
 const twinReadout = document.getElementById('twin-readout');
@@ -417,11 +379,15 @@ const inputAutoZoom = document.getElementById('input-auto-zoom');
 
 // ---- Viewport ----
 
+// Canvas pixels per view pixel: 1 on screen, more while exporting an image.
+let outScale = 1;
+function viewWidth() { return canvas.width / outScale; }
+function viewHeight() { return canvas.height / outScale; }
+
 function resizeCanvas() {
     canvas.width = viewportContainer.clientWidth;
     canvas.height = viewportContainer.clientHeight;
     scheduleRender();
-    scheduleCurve();
 }
 
 function fitZoom() {
@@ -502,7 +468,7 @@ function render() {
     if (renderPatch()) { hidden.shaded = false; updateHint(); return; }
     hidden.shown = null;
     const t0 = performance.now();
-    const W = canvas.width, H = canvas.height;
+    const W = viewWidth(), H = viewHeight();
     ctx.fillStyle = '#020617';
     ctx.fillRect(0, 0, W, H);
 
@@ -598,7 +564,7 @@ const MIRROR_LIMIT = 100000;
 
 // Every mirrored hat in the crop, skipping branches that are out of sight.
 function drawMirrored(left, top, scale, midX, midY, halfW, halfH) {
-    const W = canvas.width, H = canvas.height;
+    const W = viewWidth(), H = viewHeight();
     let inPath = 0;
     ctx.fillStyle = MIRROR_COLOR;
     const visit = (g, a, b, c, d, e, f) => {
@@ -641,7 +607,7 @@ function currentPatch() {
     const colorLevel = Math.max(state.level - state.lineageDepth, -1);
     const content = [state.level, state.width, state.height, state.centerX, state.centerY, colorLevel].join();
     const span = hidden.pattern ? hidden.pattern.span : 4;
-    const view = [state.zoom, state.pan.x, state.pan.y, canvas.width, canvas.height, span].join();
+    const view = [state.zoom, state.pan.x, state.pan.y, viewWidth(), viewHeight(), span].join();
     const old = hidden.patch;
     // An empty one (too many hats) is retried as soon as the view changes.
     if (old && old.content === content && (morphed && old.hats || old.view === view)) return old;
@@ -651,8 +617,8 @@ function currentPatch() {
     const cx = ox / SCALE - state.pan.x / (SCALE * state.zoom), cy = oy / SCALE - state.pan.y / (SCALE * state.zoom);
     // Room for twins that reach past the edge, or for a morph to move into.
     const grow = morphed ? 1.5 : 1;
-    const vw = canvas.width / 2 / (SCALE * state.zoom) * grow + span;
-    const vh = canvas.height / 2 / (SCALE * state.zoom) * grow + span;
+    const vw = viewWidth() / 2 / (SCALE * state.zoom) * grow + span;
+    const vh = viewHeight() / 2 / (SCALE * state.zoom) * grow + span;
     const hats = collectHats(state.level, (x, y, r) =>
         Math.abs(x - cx) < vw + r && Math.abs(y - cy) < vh + r &&
         Math.abs(x - ox / SCALE) < halfW + span + r && Math.abs(y - oy / SCALE) < halfH + span + r,
@@ -677,7 +643,7 @@ function renderPatch() {
         return false;
     }
 
-    const W = canvas.width, H = canvas.height, scale = SCALE * state.zoom;
+    const W = viewWidth(), H = viewHeight(), scale = SCALE * state.zoom;
     const midX = W / 2 + state.pan.x, midY = H / 2 + state.pan.y;
     const [ox, oy] = originFor(state.level);
     // Crop membership goes by the hat's real place, so morphing keeps the set.
@@ -842,7 +808,7 @@ const HAT_SEEN_PX = 12; // hat radius on screen that is easy to make out
 function autoZoom() {
     const want = HAT_SEEN_PX / (H1_HAT.r * SCALE);
     if (!inputAutoZoom.checked || state.zoom >= want) return;
-    zoomAt(canvas.width / 2, canvas.height / 2, want / state.zoom);
+    zoomAt(viewWidth() / 2, viewHeight() / 2, want / state.zoom);
     scheduleRender();
 }
 
@@ -864,7 +830,7 @@ function showMe(what) {
         inputRings.value = 3;
         inputRings.oninput();
         hidden.shown = null; // the last frame was of another view
-        pickHat(canvas.width / 2, canvas.height / 2);
+        pickHat(viewWidth() / 2, viewHeight() / 2);
     } else if (what === 'morph') {
         if (inputAutoZoom.checked) state.zoom *= 4;
         playMorph();
@@ -893,8 +859,8 @@ function pickHat(px, py) {
     let shown = hidden.shown;
     if (!shown) { // the tree renderer drew this frame: list the hats here
         const scale = SCALE * state.zoom, [ox, oy] = originFor(state.level);
-        const wx = (px - canvas.width / 2 - state.pan.x) / scale + ox / SCALE;
-        const wy = (py - canvas.height / 2 - state.pan.y) / scale + oy / SCALE;
+        const wx = (px - viewWidth() / 2 - state.pan.x) / scale + ox / SCALE;
+        const wy = (py - viewHeight() / 2 - state.pan.y) / scale + oy / SCALE;
         if (Math.abs(wx - ox / SCALE) >= state.width / 2 || Math.abs(wy - oy / SCALE) >= state.height / 2) return;
         const near = collectHats(state.level, (x, y, r) => Math.hypot(x - wx, y - wy) < r, PATCH_LIMIT,
             Math.max(state.level - state.lineageDepth, -1)) || [];
@@ -946,104 +912,35 @@ function setupHiddenControls() {
     drawPreview();
 }
 
-// ---- Coverage curve ----
+// ---- Export ----
 
-const CURVE = {
-    bins: 300, maxCoverage: 1.2,
-    margin: { left: 44, right: 16, top: 10, bottom: 22 },
-    current: '#3987e5', next: '#d95926',
-    ink: '#cbd5e1', muted: '#94a3b8', grid: 'rgba(71, 85, 105, 0.45)', surface: '#0f172a'
-};
-let curveData = null, curveHover = null, curveScheduled = false;
-
-function scheduleCurve() {
-    if (curveScheduled) return;
-    curveScheduled = true;
-    requestAnimationFrame(() => { curveScheduled = false; drawCurve(); });
+function exportName() {
+    const mode = hidden.angle !== HAT_ANGLE ? `-tile${hidden.angle}` : hidden.twin && hidden.pattern ? '-twins' : '';
+    return `hat-L${state.level}-${state.width}x${state.height}-${state.colorMode}${mode}.png`;
 }
 
-function updateCurveData() {
-    const { level, centerX, centerY, aspectX, aspectY } = state;
-    const key = [level, centerX, centerY, aspectX, aspectY].join();
-    if (curveData && curveData.key === key) return;
-    const nMax = LEVELS[level].nMax, maxSize = nMax * 1.6;
-    const build = l => coverageCurve(LEVELS[l].root, ...originFor(l), aspectX, aspectY, maxSize, CURVE.bins);
-    curveData = { key, nMax, maxSize, current: build(level), next: build(level + 1) };
-    curveKeyCurrent.textContent = `Level ${level}`;
-    // The main app never grows past level 8.
-    curveKeyNext.textContent = `Level ${level + 1}` + (level < 8 ? `, which the main app switches to past ${nMax.toLocaleString()}` : '');
-}
-
-function curveAt(points, n) {
-    const i = Math.round(n / curveData.maxSize * CURVE.bins) - 1;
-    return points[Math.min(points.length - 1, Math.max(0, i))].coverage;
-}
-
-function curvePlot() {
-    const m = CURVE.margin, w = curveCanvas.clientWidth, h = curveCanvas.clientHeight;
-    const pw = Math.max(1, w - m.left - m.right), ph = Math.max(1, h - m.top - m.bottom);
-    return {
-        w, h, right: m.left + pw, bottom: m.top + ph,
-        x: n => m.left + n / curveData.maxSize * pw,
-        y: v => m.top + ph * (1 - Math.min(v, CURVE.maxCoverage) / CURVE.maxCoverage),
-        size: px => (px - m.left) / pw * curveData.maxSize
-    };
-}
-
-function drawCurve() {
-    updateCurveData();
-    const dpr = window.devicePixelRatio || 1, c = curveCtx, m = CURVE.margin, p = curvePlot();
-    curveCanvas.width = Math.round(p.w * dpr);
-    curveCanvas.height = Math.round(p.h * dpr);
-    c.setTransform(dpr, 0, 0, dpr, 0, 0);
-    c.font = '11px system-ui, sans-serif';
-
-    const vline = (n, color, width) => {
-        c.strokeStyle = color; c.lineWidth = width;
-        c.beginPath(); c.moveTo(p.x(n), m.top); c.lineTo(p.x(n), p.bottom); c.stroke();
-    };
-
-    c.fillStyle = CURVE.muted; c.strokeStyle = CURVE.grid; c.lineWidth = 1;
-    c.textAlign = 'right'; c.textBaseline = 'middle';
-    for (const v of [0, 0.5, 1]) {
-        c.beginPath(); c.moveTo(m.left, p.y(v)); c.lineTo(p.right, p.y(v)); c.stroke();
-        c.fillText(`${v * 100}%`, m.left - 6, p.y(v));
-    }
-    c.textAlign = 'center'; c.textBaseline = 'alphabetic';
-    const rough = curveData.maxSize / 6, mag = 10 ** Math.floor(Math.log10(rough));
-    const step = Math.max(1, [1, 2, 5, 10].find(k => k * mag >= rough) * mag);
-    for (let n = 0; n <= curveData.maxSize; n += step) c.fillText(n.toLocaleString(), p.x(n), p.h - 7);
-
-    vline(curveData.nMax, CURVE.muted, 1);
-    c.textAlign = 'left'; c.fillStyle = CURVE.muted;
-    c.fillText(`edge ${curveData.nMax.toLocaleString()}`, p.x(curveData.nMax) + 6, p.bottom - 6);
-
-    const line = (points, color) => {
-        c.strokeStyle = color; c.lineWidth = 2; c.lineJoin = 'round';
-        c.beginPath();
-        points.forEach((q, i) => c[i ? 'lineTo' : 'moveTo'](p.x(q.n), p.y(q.coverage)));
-        c.stroke();
-    };
-    // Below ~2% of the range a crop holds too few hats for a steady ratio.
-    line(curveData.next.filter(q => q.n >= curveData.nMax), CURVE.next);
-    line(curveData.current.slice(6), CURVE.current);
-
-    const size = Math.max(state.width, state.height);
-    if (curveHover !== null) vline(curveHover, CURVE.muted, 1);
-    if (size <= curveData.maxSize) {
-        vline(size, CURVE.ink, 1.5);
-        c.fillStyle = CURVE.current; c.strokeStyle = CURVE.surface; c.lineWidth = 2;
-        c.beginPath(); c.arc(p.x(size), p.y(state.crop.coverage), 5, 0, 2 * Math.PI); c.fill(); c.stroke();
-    }
-
-    const pct = v => `${(v * 100).toFixed(1)}%`;
-    if (curveHover === null) {
-        curveReadout.textContent = `size ${size.toLocaleString()}: ${pct(state.crop.coverage)}` +
-            (size > curveData.maxSize ? ' (off the chart)' : '');
-    } else {
-        curveReadout.textContent = `size ${curveHover.toLocaleString()}: level ${state.level} ${pct(curveAt(curveData.current, curveHover))}` +
-            (curveHover > curveData.nMax ? `, level ${state.level + 1} ${pct(curveAt(curveData.next, curveHover))}` : '');
-    }
+// Saves the view as a PNG, `factor` times its size on screen. The same shapes
+// and colors are drawn, only sharper.
+function exportImage(factor) {
+    const w = canvas.width, h = canvas.height, name = exportName();
+    outScale = factor;
+    canvas.width = w * factor;
+    canvas.height = h * factor;
+    ctx.setTransform(factor, 0, 0, factor, 0, 0);
+    coarseFrame = false;
+    render();
+    canvas.toBlob(blob => { // takes its copy of the canvas right away
+        if (!blob) { statusBar.textContent = 'export failed: try a smaller size'; return; }
+        const link = document.createElement('a');
+        link.href = URL.createObjectURL(blob);
+        link.download = name;
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    }, 'image/png');
+    outScale = 1;
+    canvas.width = w;
+    canvas.height = h;
+    render();
 }
 
 // ---- Controls ----
@@ -1073,7 +970,6 @@ around 100%, because hats are kept or dropped whole at the edge.`;
 function cropChanged(moving) {
     recomputeCrop();
     scheduleRender(moving);
-    scheduleCurve();
     updateDiagnostics();
 }
 
@@ -1147,7 +1043,7 @@ function syncWidthHeight(newWidth, newHeight, fromWidth) {
     cropChanged(true);
 }
 
-// Resizes the crop from the curve, keeping its proportions.
+// Resizes the crop, keeping its proportions.
 function setCropSize(size) {
     const n = Math.max(1, Math.round(size));
     state.width = Math.max(1, Math.round(n * state.aspectX));
@@ -1183,6 +1079,7 @@ function setupEvents() {
     inputLineageDepth.oninput = () => { state.lineageDepth = Number(inputLineageDepth.value); scheduleRender(); };
     inputFastMode.onchange = () => { state.fastMode = inputFastMode.checked; scheduleRender(); };
     btnFit.onclick = fitView;
+    btnExport.onclick = () => exportImage(Number(selectExportScale.value));
 
     inputSweepStep.oninput = () => sweepStepValue.textContent = inputSweepStep.value + '%';
     inputSweepSpeed.oninput = () => sweepSpeedValue.textContent = inputSweepSpeed.value + 'ms';
@@ -1206,22 +1103,6 @@ function setupEvents() {
         scheduleRender(true);
     }, { passive: false });
 
-    const curveSize = e => {
-        const n = curvePlot().size(e.clientX - curveCanvas.getBoundingClientRect().left);
-        return Math.round(Math.min(curveData.maxSize, Math.max(1, n)));
-    };
-    curveCanvas.addEventListener('pointerdown', e => {
-        curveCanvas.setPointerCapture(e.pointerId);
-        stopSweep();
-        curveHover = null;
-        setCropSize(curveSize(e));
-    });
-    curveCanvas.addEventListener('pointermove', e => {
-        if (curveCanvas.hasPointerCapture(e.pointerId)) { setCropSize(curveSize(e)); return; }
-        curveHover = curveSize(e);
-        scheduleCurve();
-    });
-    curveCanvas.addEventListener('pointerleave', () => { curveHover = null; scheduleCurve(); });
 }
 
 function startSweep() {

@@ -31,7 +31,8 @@ The sidebar is ordered top-to-bottom the way you'll actually use it:
 1. **Controls** — how to move around the canvas: drag to pan, scroll to
    zoom at the cursor, and **Fit view** to snap the camera back to the
    current crop window. Do this any time you feel lost after
-   zooming/panning.
+   zooming/panning. **Export image** saves the view as a PNG, at screen
+   size or 2× or 4× larger.
 2. **Level** — pick how many rounds of substitution to grow the
    underlying supertile through (see [The math](#the-math) below), from
    L1 (25 tiles) to L12 (about 38.6 billion). Every level opens
@@ -91,15 +92,6 @@ The sidebar is ordered top-to-bottom the way you'll actually use it:
 8. **Diagnostics** — live numbers backing everything above: the raw
    supertile's bounding box and `Nmax`, the current crop's tile count,
    and its *coverage* — how much of the crop is covered by tiles.
-
-### The coverage curve
-
-The chart under the canvas shows coverage at every crop size, for the
-current center and proportions, so you can see where the holes are
-instead of hunting for them. **Drag on it** to set the crop size, or
-hover to read values. The second line starts at this level's edge and
-shows the next level up, which is what the main app switches to there
-(up to level 8, the highest it will build).
 
 ### Fastest path to the artifact
 
@@ -218,5 +210,3 @@ shape stores its tile count and a bounding circle.
   version is drawn while the view is moving.
 - **Counting** adds a whole branch at once when it's entirely inside the
   crop, so only branches along the crop's edge are opened up.
-- **The curve** files each branch under the crop size that first includes
-  it, which gives every size in a single pass.
