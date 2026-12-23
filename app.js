@@ -313,7 +313,7 @@ function childColor([h, s, l], idx, siblings, depth) {
 
 const state = {
     level: 6,
-    width: 1194, height: 1194,
+    width: 1682, height: 1682,
     aspectX: 1, aspectY: 1, // crop proportions, largest side = 1
     lockAspect: true,
     centerX: 0, centerY: 0,
