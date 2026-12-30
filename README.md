@@ -93,10 +93,14 @@ The sidebar is ordered top-to-bottom the way you'll actually use it:
      copies thin out. It searches the hats around the view, up to 60,000.
    - **Morph the tile**: the hat is Tile(1, √3) in a family Tile(a, b) set
      by two edge lengths. The slider changes them while the tiles stay
-     joined the same way. It morphs the patch in view when you start, so
-     pick your spot first. A preview shows one tile with its two edge
-     lengths colored, and **Play** runs through the family. The ends
-     (comet, chevron) can also tile periodically, and Tile(1, 1) is the basis of the "spectre".
+     joined the same way. It morphs the whole crop window when you start,
+     so the pattern's edge sits on the crop's box (which is drawn around
+     it), and panning or zooming moves over the fixed morphed crop. The
+     crop is listed hat by hat, so it is capped at 60,000 hats — shrink
+     the crop (or the level) if it is bigger than that. A preview shows
+     one tile with its two edge lengths colored, and **Play** runs through
+     the family. The ends (comet, chevron) can also tile periodically, and
+     Tile(1, 1) is the basis of the "spectre".
 8. **Diagnostics** — live numbers backing everything above: the raw
    supertile's bounding box and `Nmax`, the current crop's tile count,
    and its *coverage* — how much of the crop is covered by tiles.
