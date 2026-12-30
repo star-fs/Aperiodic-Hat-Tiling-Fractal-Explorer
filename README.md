@@ -41,8 +41,8 @@ The sidebar is ordered top-to-bottom the way you'll actually use it:
    current crop window. Do this any time you feel lost after
    zooming/panning. **Export image** saves the view as a PNG, at screen
    size or 2× or 4× larger. **Copy share link** copies a link that
-   reopens the same level, crop, offset, colors, morph shape, pan and
-   zoom.
+   reopens the same level, crop, offset, colors, morph shape, picked
+   twin, pan and zoom.
 2. **Level** — pick how many rounds of substitution to grow the
    underlying supertile through (see [The math](#the-math) below), from
    L1 (25 tiles) to L12 (about 38.6 billion). Every level opens

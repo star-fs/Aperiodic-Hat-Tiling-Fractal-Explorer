@@ -992,32 +992,45 @@ function setMorph(angle) {
     queueHash();
 }
 
+function insideOutline(pts, px, py) {
+    let hit = false;
+    for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+        const [ax, ay] = pts[i], [bx, by] = pts[j];
+        if ((ay > py) !== (by > py) && px < (bx - ax) * (py - ay) / (by - ay) + ax) hit = !hit;
+    }
+    return hit;
+}
+
+// The hat at a tree point (tree units), if any.
+function hatAt(wx, wy) {
+    const near = collectHats(state.level, (x, y, r) => Math.hypot(x - wx, y - wy) < r, PATCH_LIMIT,
+        Math.max(state.level - state.lineageDepth, -1)) || [];
+    return near.find(hat => insideOutline(HAT_OUTLINE.map(p => hatPoint(hat, p)), wx, wy));
+}
+
+function setTwinRef(hat) {
+    hidden.ref = hat;
+    hidden.pattern = patternFor(state.level, hat, hidden.rings);
+    scheduleRender();
+}
+
+// A point well inside a hat, in its own coordinates: names it in the hash.
+const HAT_INSIDE = [1, 0];
+
 // Picks the hat under a canvas point as the one to find twins of.
 function pickHat(px, py) {
-    let shown = hidden.shown;
-    if (!shown) { // the tree renderer drew this frame: list the hats here
+    let hat;
+    if (hidden.shown) {
+        const found = hidden.shown.find(s => insideOutline(s.pts, px, py));
+        hat = found && found.hat;
+    } else { // the tree renderer drew this frame: look the hat up
         const scale = SCALE * state.zoom, [ox, oy] = originFor(state.level);
         const wx = (px - viewWidth() / 2 - state.pan.x) / scale + ox / SCALE;
         const wy = (py - viewHeight() / 2 - state.pan.y) / scale + oy / SCALE;
         if (Math.abs(wx - ox / SCALE) >= state.width / 2 || Math.abs(wy - oy / SCALE) >= state.height / 2) return;
-        const near = collectHats(state.level, (x, y, r) => Math.hypot(x - wx, y - wy) < r, PATCH_LIMIT,
-            Math.max(state.level - state.lineageDepth, -1)) || [];
-        shown = near.map(hat => ({ hat, pts: HAT_OUTLINE.map(p => hatPoint(hat, p)) }));
-        px = wx; py = wy;
+        hat = hatAt(wx, wy);
     }
-    const inside = pts => {
-        let hit = false;
-        for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
-            const [ax, ay] = pts[i], [bx, by] = pts[j];
-            if ((ay > py) !== (by > py) && px < (bx - ax) * (py - ay) / (by - ay) + ax) hit = !hit;
-        }
-        return hit;
-    };
-    const found = shown.find(s => inside(s.pts));
-    if (!found) return;
-    hidden.ref = found.hat;
-    hidden.pattern = patternFor(state.level, found.hat, hidden.rings);
-    scheduleRender();
+    if (hat) setTwinRef(hat);
 }
 
 function setupHiddenControls() {
@@ -1334,6 +1347,8 @@ function stopSweep() {
 // on load and rewritten (debounced) as the state changes. The camera is kept as
 // the zoom relative to a fitted view (z) and the tile units from the crop's
 // centre to the view's (x, y), so it shows the same place in any window size.
+// Find my twin is its number of rings (twin) and, once a hat is picked, a point
+// inside that hat (tx, ty), again from the crop's centre.
 
 function writeHash() {
     const p = new URLSearchParams();
@@ -1346,6 +1361,14 @@ function writeHash() {
     if (state.fastMode) p.set('fast', '1');
     if (!state.lockAspect) p.set('lock', '0');
     if (hidden.angle !== HAT_ANGLE) p.set('morph', hidden.angle);
+    if (hidden.twin) {
+        p.set('twin', hidden.rings);
+        if (hidden.ref) {
+            const [ox, oy] = originFor(state.level), [tx, ty] = hatPoint(hidden.ref, HAT_INSIDE);
+            p.set('tx', Number((tx - ox / SCALE).toFixed(3)));
+            p.set('ty', Number((ty - oy / SCALE).toFixed(3)));
+        }
+    }
     const z = Number((state.zoom / fitZoom()).toPrecision(7));
     const [x, y] = [state.pan.x, state.pan.y].map(v => Number((-v / (SCALE * state.zoom)).toFixed(3)));
     if (z !== 1) p.set('z', z);
@@ -1389,7 +1412,8 @@ async function shareLink() {
     shareTimer = setTimeout(() => { shareReadout.textContent = ''; }, 3000);
 }
 
-// Reads the state, and returns the camera to apply once the level is set up.
+// Reads the state, and returns the camera and twin to apply once the level is
+// set up.
 function readHash() {
     const p = new URLSearchParams(location.hash.slice(1));
     const num = (k, d, lo, hi) => { const s = p.get(k); return s === null || s === '' ? d : clampNum(Number(s), lo, hi); };
@@ -1405,7 +1429,10 @@ function readHash() {
     if (p.get('fast') === '1') state.fastMode = true;
     if (p.get('lock') === '0') state.lockAspect = false;
     hidden.angle = num('morph', hidden.angle, 0, 90);
-    return { z: real('z', 1), x: real('x', 0), y: real('y', 0) };
+    return {
+        camera: { z: real('z', 1), x: real('x', 0), y: real('y', 0) },
+        twin: p.get('twin') ? { rings: Math.round(num('twin', 1, 0, 5)), x: real('tx', null), y: real('ty', null) } : null,
+    };
 }
 
 function setCamera({ z, x, y }) {
@@ -1415,8 +1442,17 @@ function setCamera({ z, x, y }) {
     scheduleRender();
 }
 
+function restoreTwin({ rings, x, y }) {
+    inputTwin.checked = hidden.twin = true;
+    inputRings.value = ringsValue.textContent = hidden.rings = rings;
+    setTwinReadout(null);
+    const [ox, oy] = originFor(state.level);
+    const hat = x === null || y === null ? null : hatAt(ox / SCALE + x, oy / SCALE + y);
+    if (hat) setTwinRef(hat);
+}
+
 function init() {
-    const camera = readHash();
+    const { camera, twin } = readHash();
     buildLevelButtons();
     setupEvents();
     setupHiddenControls();
@@ -1427,6 +1463,7 @@ function init() {
     inputMorph.value = hidden.angle;
     setLevel(state.level);
     setCamera(camera);
+    if (twin) restoreTwin(twin);
     if (hidden.angle !== HAT_ANGLE) morphZoom();
 }
 
