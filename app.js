@@ -374,6 +374,7 @@ const lineageReadout = document.getElementById('lineage-readout');
 const inputFastMode = document.getElementById('input-fast-mode');
 const btnFit = document.getElementById('btn-fit');
 const btnExport = document.getElementById('btn-export');
+const btnShare = document.getElementById('btn-share'), shareReadout = document.getElementById('share-readout');
 const selectExportScale = document.getElementById('select-export-scale');
 const inputTwin = document.getElementById('input-twin');
 const inputRings = document.getElementById('input-rings'), ringsValue = document.getElementById('rings-value');
@@ -427,6 +428,7 @@ let renderScheduled = false, coarseFrame = false, settleTimer = null;
 function scheduleRender(moving = false) {
     coarseFrame = moving;
     clearTimeout(settleTimer);
+    queueHash(); // the camera may have moved
     if (moving) settleTimer = setTimeout(() => scheduleRender(false), SETTLE_MS);
     if (renderScheduled) return;
     renderScheduled = true;
@@ -616,43 +618,122 @@ function mirrorShade(g) {
 
 // ---- Patch drawing (find my twin, morphing) ----
 
-// The hats the patch renderer works on. While morphed the patch is the whole
-// crop — not the view — so the pattern's edge sits on the crop's box (which
-// is drawn) instead of appearing and moving inside the window. Either way it
-// is kept as it was, so panning and zooming move over one fixed piece of
-// tiling.
-function currentPatch() {
-    const morphed = hidden.angle !== HAT_ANGLE;
-    const colorLevel = Math.max(state.level - state.lineageDepth, -1);
-    const content = [state.level, state.width, state.height, state.centerX, state.centerY, colorLevel].join();
-    const span = hidden.pattern ? hidden.pattern.span : 4;
-    const view = [state.zoom, state.pan.x, state.pan.y, viewWidth(), viewHeight(), span].join();
-    const old = hidden.patch;
-    // An empty one (too many hats) is retried as soon as the view or the
-    // crop changes.
-    if (old && old.content === content && (morphed || old.view === view)) return old;
-
+// The tree point (tree units) in the middle of the view, morphing aside.
+function viewCentre() {
     const [ox, oy] = originFor(state.level);
-    const halfW = state.width / 2, halfH = state.height / 2; // tree units
-    const ccx = ox / SCALE, ccy = oy / SCALE; // the crop's centre
-    let anchor, hats;
+    return [ox / SCALE - state.pan.x / (SCALE * state.zoom), oy / SCALE - state.pan.y / (SCALE * state.zoom)];
+}
+
+function patchSpan() { return hidden.pattern ? hidden.pattern.span : 4; }
+
+// What a patch was made for: it is stale once this changes.
+function patchContent() {
+    const colorLevel = Math.max(state.level - state.lineageDepth, -1);
+    return [hidden.angle !== HAT_ANGLE, state.level, state.width, state.height, state.centerX, state.centerY, colorLevel].join();
+}
+
+// The crop's hats that also pass near(x, y, r), or null past PATCH_LIMIT.
+function listCrop(near) {
+    const [ox, oy] = originFor(state.level), span = patchSpan();
+    const halfW = state.width / 2 + span, halfH = state.height / 2 + span; // tree units
+    return collectHats(state.level, (x, y, r) =>
+        Math.abs(x - ox / SCALE) < halfW + r && Math.abs(y - oy / SCALE) < halfH + r && near(x, y, r),
+        PATCH_LIMIT, Math.max(state.level - state.lineageDepth, -1));
+}
+
+function listDisc([cx, cy], reach) { return listCrop((x, y, r) => Math.hypot(x - cx, y - cy) < reach + r); }
+
+// Radius around the view's middle that a morph has to list. Morphing turns
+// the tiling, so this covers the view at every angle.
+function morphReach(zoom) {
+    return Math.hypot(viewWidth(), viewHeight()) / 2 / (SCALE * zoom) + patchSpan();
+}
+
+// The hats the patch renderer works on. While morphed that is the whole crop
+// or, when it is over PATCH_LIMIT, a disc around the view that is listed
+// again once the view leaves it.
+function currentPatch() {
+    const morphed = hidden.angle !== HAT_ANGLE, content = patchContent(), old = hidden.patch;
+    const same = old && old.content === content;
+    if (morphed && same && coarseFrame) return old; // too slow to list while moving
+    if (morphed) settleMorph();
+    const centre = viewCentre();
+    const view = [state.zoom, state.pan.x, state.pan.y, viewWidth(), viewHeight(), patchSpan()].join();
+    // An empty one (too many hats) is retried as soon as the view changes.
+    if (same && old.view === view) return old;
+
+    let hats, reach = Infinity;
     if (morphed) {
-        anchor = [ccx, ccy]; // the morph keeps the crop's centre still
-        hats = collectHats(state.level, (x, y, r) =>
-            Math.abs(x - ccx) < halfW + span + r && Math.abs(y - ccy) < halfH + span + r,
-            PATCH_LIMIT, colorLevel);
+        const need = morphReach(state.zoom);
+        if (same && old.hats && Math.hypot(centre[0] - old.centre[0], centre[1] - old.centre[1]) + need <= old.reach) return old;
+        hats = listCrop(() => true);
+        // Some room to pan if the limit allows it.
+        if (!hats) hats = listDisc(centre, reach = Math.max(need * 1.25, 60));
+        if (!hats) hats = listDisc(centre, reach = need);
     } else {
         // Around the view, with room for twins that reach past the edge.
-        anchor = [ox / SCALE - state.pan.x / (SCALE * state.zoom), oy / SCALE - state.pan.y / (SCALE * state.zoom)];
-        const vw = viewWidth() / 2 / (SCALE * state.zoom) + span;
-        const vh = viewHeight() / 2 / (SCALE * state.zoom) + span;
-        hats = collectHats(state.level, (x, y, r) =>
-            Math.abs(x - anchor[0]) < vw + r && Math.abs(y - anchor[1]) < vh + r &&
-            Math.abs(x - ccx) < halfW + span + r && Math.abs(y - ccy) < halfH + span + r,
-            PATCH_LIMIT, colorLevel);
+        const vw = viewWidth() / 2 / (SCALE * state.zoom) + patchSpan();
+        const vh = viewHeight() / 2 / (SCALE * state.zoom) + patchSpan();
+        hats = listCrop((x, y, r) => Math.abs(x - centre[0]) < vw + r && Math.abs(y - centre[1]) < vh + r);
     }
-    hidden.patch = { content, view, hats, anchor };
+    hidden.patch = { content, view, hats, centre, reach, morphed, anchor: centre };
     return hidden.patch;
+}
+
+// Shape of the patch at the current angle. Morphing turns the tiling as a
+// whole and moves each hat by under 3 units besides. Splitting the turn off
+// lets it be about any point, so patches listed at different places agree.
+function patchShape(patch) {
+    if (patch.shape && patch.shape.angle === hidden.angle) return patch.shape;
+    const hats = patch.hats;
+    if (!patch.order) {
+        let start = 0, best = Infinity;
+        hats.forEach((h, i) => {
+            const d = Math.hypot(h.x - patch.anchor[0], h.y - patch.anchor[1]);
+            if (d < best) { best = d; start = i; }
+        });
+        patch.order = linkPatch(hats, start);
+    }
+    const outline = tileOutline(hidden.angle), raw = morphOrigins(hats, patch.order, outline);
+    // Pieces that do not touch each other are placed one by one.
+    const pieces = [];
+    for (const [i, from] of patch.order) {
+        if (from < 0) pieces.push([]);
+        pieces[pieces.length - 1].push(i);
+    }
+    const middle = (piece, at) => piece.reduce((s, i) => hatAdd2(s, hatScl2(at(i), 1 / piece.length)), [0, 0]);
+    const placed = pieces.map(piece => ({
+        piece, from: middle(piece, i => [hats[i].x, hats[i].y]), to: middle(piece, i => raw[i])
+    }));
+    const main = placed.reduce((a, b) => b.piece.length > a.piece.length ? b : a);
+    let dot = 0, cross = 0;
+    for (const i of main.piece) {
+        const x = hats[i].x - main.from[0], y = hats[i].y - main.from[1];
+        const u = raw[i][0] - main.to[0], v = raw[i][1] - main.to[1];
+        dot += x * u + y * v;
+        cross += x * v - y * u;
+    }
+    const size = Math.hypot(dot, cross) || 1, cos = size === 1 && !dot ? 1 : dot / size, sin = cross / size;
+    // Origins with the turn about (0, 0); drawing shifts it to the anchor.
+    const origins = new Array(hats.length);
+    for (const { piece, from, to } of placed) {
+        const dx = cos * from[0] - sin * from[1] - to[0], dy = sin * from[0] + cos * from[1] - to[1];
+        for (const i of piece) origins[i] = [raw[i][0] + dx, raw[i][1] + dy];
+    }
+    patch.shape = { angle: hidden.angle, outline, origins, cos, sin };
+    return patch.shape;
+}
+
+// Makes the middle of the view the point the morph turns about, without
+// moving anything on screen. The camera then says which tree point is shown.
+function settleMorph() {
+    const patch = hidden.patch;
+    if (!patch || !patch.morphed || !patch.hats || !patch.hats.length || patch.content !== patchContent()) return;
+    const { cos, sin } = patchShape(patch), [ax, ay] = patch.anchor, [vx, vy] = viewCentre();
+    const x = ax + cos * (vx - ax) + sin * (vy - ay), y = ay - sin * (vx - ax) + cos * (vy - ay);
+    const [ox, oy] = originFor(state.level);
+    patch.anchor = [x, y];
+    state.pan = { x: (ox - x * SCALE) * state.zoom, y: (oy - y * SCALE) * state.zoom };
 }
 
 // Draws from the hat list. Returns false to leave the frame to the tree
@@ -667,7 +748,7 @@ function renderPatch() {
     hidden.tooMany = !hats;
     if (!hats || !hats.length) {
         setTwinReadout(hidden.pattern ? 'zoom in to search: too many hats in view' : null);
-        setMorphReadout(morphed ? `crop is too big to morph (${PATCH_LIMIT.toLocaleString()}-hat limit) — shrink it` : null);
+        setMorphReadout(morphed ? `zoom in to morph: over ${PATCH_LIMIT.toLocaleString()} hats in view` : null);
         return false;
     }
 
@@ -682,18 +763,18 @@ function renderPatch() {
     };
 
     let outline = hatOutline14(), origins = null;
+    let cos = 1, sin = 0, shiftX = 0, shiftY = 0; // the morph's turn about the anchor
     if (morphed) {
-        if (!patch.order) {
-            let start = 0, best = Infinity;
-            hats.forEach((h, i) => {
-                const d = Math.hypot(h.x - patch.anchor[0], h.y - patch.anchor[1]);
-                if (d < best) { best = d; start = i; }
-            });
-            patch.order = linkPatch(hats, start);
-        }
-        outline = tileOutline(hidden.angle);
-        origins = morphOrigins(hats, patch.order, outline);
+        ({ outline, origins, cos, sin } = patchShape(patch));
+        const [ax, ay] = patch.anchor;
+        shiftX = ax - cos * ax + sin * ay;
+        shiftY = ay - sin * ax - cos * ay;
     }
+    const cropPoint = (x, y) => { // tree units to screen, turned with the tiling
+        x += ox / SCALE; y += oy / SCALE;
+        return [midX + (cos * x - sin * y + shiftX) * scale - ox * state.zoom,
+            midY + (sin * x + cos * y + shiftY) * scale - oy * state.zoom];
+    };
 
     // findTwins is the expensive part of this path. It depends only on the
     // patch, the pattern and the crop — not on the view — so cache it on the
@@ -707,7 +788,7 @@ function renderPatch() {
         twins = patch.twins.result;
     }
     const radial = state.colorMode === 'radial'
-        ? radialFill(midX, midY, Math.hypot(state.width, state.height) * scale / 2) : null;
+        ? radialFill(...cropPoint(0, 0), Math.hypot(state.width, state.height) * scale / 2) : null;
 
     ctx.fillStyle = '#020617';
     ctx.fillRect(0, 0, W, H);
@@ -717,7 +798,7 @@ function renderPatch() {
     const shown = [], heads = new Set(twins ? twins.heads : []);
     hats.forEach((h, i) => {
         if (!inCrop(h)) return;
-        const [x, y] = origins ? origins[i] : [h.x, h.y];
+        const [x, y] = origins ? [origins[i][0] + shiftX, origins[i][1] + shiftY] : [h.x, h.y];
         const pts = outline.map(([u, v]) => [
             midX + (h.a * u + h.b * v + x) * scale - ox * state.zoom,
             midY + (h.d * u + h.e * v + y) * scale - oy * state.zoom
@@ -747,17 +828,20 @@ function renderPatch() {
     hidden.shown = shown;
 
     // The crop's box frames the patch in both modes: while morphed it is the
-    // edge of the pattern, so it must stay visible.
+    // edge of the pattern, and turns with it.
     ctx.strokeStyle = 'rgba(148, 163, 184, 0.5)';
     ctx.lineWidth = 1.5;
-    ctx.strokeRect(midX - state.width * scale / 2, midY - state.height * scale / 2,
-        state.width * scale, state.height * scale);
+    const hw = state.width / 2, hh = state.height / 2;
+    ctx.beginPath();
+    [[-hw, -hh], [hw, -hh], [hw, hh], [-hw, hh]].forEach((p, k) => ctx[k ? 'lineTo' : 'moveTo'](...cropPoint(...p)));
+    ctx.closePath();
+    ctx.stroke();
     showLineageDepth(Math.max(state.level - state.lineageDepth, -1));
     if (twins) {
         const n = hidden.found = twins.heads.length, size = hidden.pattern.parts.length;
-        setTwinReadout(`${size} hat${size > 1 ? 's' : ''} in the pattern, ${n.toLocaleString()} cop${n === 1 ? 'y' : 'ies'} found ${morphed ? 'in the crop' : 'near this view'}`);
+        setTwinReadout(`${size} hat${size > 1 ? 's' : ''} in the pattern, ${n.toLocaleString()} cop${n === 1 ? 'y' : 'ies'} found ${morphed && patch.reach === Infinity ? 'in the crop' : 'near this view'}`);
     }
-    setMorphReadout(morphed ? `morphing the whole crop — ${hats.length.toLocaleString()} hats; return to Hat to explore further` : null);
+    setMorphReadout(morphed ? `morphing ${patch.reach === Infinity ? 'the whole crop' : 'the crop around the view'}: ${hats.length.toLocaleString()} hats` : null);
     statusBar.textContent = `level ${state.level} — ${shown.length.toLocaleString()} hats drawn in ${(performance.now() - t0).toFixed(0)} ms` + coverageText();
     return true;
 }
@@ -778,7 +862,7 @@ function setMorphReadout(text) {
 function updateHint() {
     let text = '';
     if (hidden.angle !== HAT_ANGLE) {
-        text = hidden.tooMany ? 'The crop is too big to morph (over the 60,000-hat limit) — shrink it'
+        text = hidden.tooMany ? `Zoom in to morph: over ${PATCH_LIMIT.toLocaleString()} hats in view`
             : 'The tiles change shape but stay joined the same way. Press Hat to go back';
     } else if (hidden.twin) {
         text = !hidden.pattern ? 'Click any hat to find its twins'
@@ -850,6 +934,21 @@ function autoZoom() {
     scheduleRender();
 }
 
+// Called when a morph starts. Leaves the zoom alone unless the view takes more
+// than PATCH_LIMIT hats, and then zooms in only until it takes that many.
+function morphZoom() {
+    const centre = viewCentre(), fits = zoom => listDisc(centre, morphReach(zoom));
+    if (!inputAutoZoom.checked || fits(state.zoom)) return;
+    let low = state.zoom, high = low * 2;
+    while (!fits(high)) { low = high; high *= 2; }
+    for (let i = 0; i < 10; i++) {
+        const mid = Math.sqrt(low * high);
+        if (fits(mid)) high = mid; else low = mid;
+    }
+    zoomAt(viewWidth() / 2, viewHeight() / 2, high / state.zoom);
+    scheduleRender();
+}
+
 // ---- "Show me" ----
 
 // Sets up a view where the feature can be seen straight away.
@@ -870,7 +969,6 @@ function showMe(what) {
         hidden.shown = null; // the last frame was of another view
         pickHat(viewWidth() / 2, viewHeight() / 2);
     } else if (what === 'morph') {
-        if (inputAutoZoom.checked) state.zoom *= 4;
         playMorph();
     }
     scheduleRender();
@@ -883,7 +981,8 @@ function clearTwin() {
 }
 
 function setMorph(angle) {
-    if (hidden.angle === HAT_ANGLE && angle !== HAT_ANGLE) autoZoom();
+    settleMorph(); // turn about the middle of the view
+    if (hidden.angle === HAT_ANGLE && angle !== HAT_ANGLE) morphZoom();
     hidden.angle = angle;
     inputMorph.value = angle;
     if (angle === HAT_ANGLE && !hidden.play) hidden.patch = null;
@@ -1129,6 +1228,9 @@ function setupEvents() {
     inputFastMode.onchange = () => { state.fastMode = inputFastMode.checked; scheduleRender(); queueHash(); };
     btnFit.onclick = fitView;
     btnExport.onclick = () => exportImage(Number(selectExportScale.value));
+    btnShare.onclick = shareLink;
+    // A share link opened in this tab changes only the hash: load it afresh.
+    window.addEventListener('hashchange', () => location.reload());
 
     inputSweepStep.oninput = () => sweepStepValue.textContent = inputSweepStep.value + '%';
     inputSweepSpeed.oninput = () => sweepSpeedValue.textContent = inputSweepSpeed.value + 'ms';
@@ -1227,10 +1329,11 @@ function stopSweep() {
 
 // ---- Shareable state ----
 //
-// The level, crop, offset and rendering in the URL hash, so a found view can
-// be shared or revisited. Defaults are left out; the hash is read once on
-// load and rewritten (debounced) as the state changes. The camera (pan/zoom)
-// is deliberately not part of it — a shared view always opens fitted.
+// The level, crop, offset, rendering and camera in the URL hash, so a found
+// view can be shared or revisited. Defaults are left out; the hash is read once
+// on load and rewritten (debounced) as the state changes. The camera is kept as
+// the zoom relative to a fitted view (z) and the tile units from the crop's
+// centre to the view's (x, y), so it shows the same place in any window size.
 
 function writeHash() {
     const p = new URLSearchParams();
@@ -1243,6 +1346,11 @@ function writeHash() {
     if (state.fastMode) p.set('fast', '1');
     if (!state.lockAspect) p.set('lock', '0');
     if (hidden.angle !== HAT_ANGLE) p.set('morph', hidden.angle);
+    const z = Number((state.zoom / fitZoom()).toPrecision(7));
+    const [x, y] = [state.pan.x, state.pan.y].map(v => Number((-v / (SCALE * state.zoom)).toFixed(3)));
+    if (z !== 1) p.set('z', z);
+    if (x !== 0) p.set('x', x);
+    if (y !== 0) p.set('y', y);
     const s = p.toString();
     const want = s ? '#' + s : '';
     if (location.hash !== want) history.replaceState(null, '', location.pathname + location.search + want);
@@ -1254,10 +1362,38 @@ function queueHash() {
     hashTimer = setTimeout(writeHash, 150);
 }
 
+async function copyText(text) {
+    try {
+        await navigator.clipboard.writeText(text);
+        return true;
+    } catch { // blocked, or missing on a plain http:// page
+        const box = document.createElement('textarea');
+        box.value = text;
+        document.body.append(box);
+        box.select();
+        const ok = document.execCommand('copy');
+        box.remove();
+        return ok;
+    }
+}
+
+let shareTimer = null;
+async function shareLink() {
+    clearTimeout(hashTimer);
+    settleMorph(); // the camera is only exact once settled
+    writeHash(); // it may be a moment behind
+    const url = location.href;
+    const ok = await copyText(url);
+    clearTimeout(shareTimer);
+    shareReadout.textContent = ok ? 'link copied' : 'could not copy: use the address bar';
+    shareTimer = setTimeout(() => { shareReadout.textContent = ''; }, 3000);
+}
+
+// Reads the state, and returns the camera to apply once the level is set up.
 function readHash() {
-    if (!location.hash) return;
     const p = new URLSearchParams(location.hash.slice(1));
     const num = (k, d, lo, hi) => { const s = p.get(k); return s === null || s === '' ? d : clampNum(Number(s), lo, hi); };
+    const real = (k, d) => p.get(k) && Number.isFinite(Number(p.get(k))) ? Number(p.get(k)) : d;
     state.level = num('l', state.level, 1, MAX_LEVEL);
     state.width = num('w', state.width, 1, CROP_MAX);
     state.height = num('h', state.height, 1, CROP_MAX);
@@ -1269,10 +1405,18 @@ function readHash() {
     if (p.get('fast') === '1') state.fastMode = true;
     if (p.get('lock') === '0') state.lockAspect = false;
     hidden.angle = num('morph', hidden.angle, 0, 90);
+    return { z: real('z', 1), x: real('x', 0), y: real('y', 0) };
+}
+
+function setCamera({ z, x, y }) {
+    const fit = fitZoom();
+    state.zoom = Math.min(8, Math.max(Math.min(8, fit * 0.2), fit * z)); // as in zoomAt
+    state.pan = { x: -x * SCALE * state.zoom, y: -y * SCALE * state.zoom };
+    scheduleRender();
 }
 
 function init() {
-    readHash();
+    const camera = readHash();
     buildLevelButtons();
     setupEvents();
     setupHiddenControls();
@@ -1282,6 +1426,8 @@ function init() {
     inputLockAspect.checked = state.lockAspect;
     inputMorph.value = hidden.angle;
     setLevel(state.level);
+    setCamera(camera);
+    if (hidden.angle !== HAT_ANGLE) morphZoom();
 }
 
 init();

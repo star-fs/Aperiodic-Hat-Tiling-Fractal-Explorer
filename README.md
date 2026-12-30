@@ -40,7 +40,9 @@ The sidebar is ordered top-to-bottom the way you'll actually use it:
    zoom at the cursor, and **Fit view** to snap the camera back to the
    current crop window. Do this any time you feel lost after
    zooming/panning. **Export image** saves the view as a PNG, at screen
-   size or 2× or 4× larger.
+   size or 2× or 4× larger. **Copy share link** copies a link that
+   reopens the same level, crop, offset, colors, morph shape, pan and
+   zoom.
 2. **Level** — pick how many rounds of substitution to grow the
    underlying supertile through (see [The math](#the-math) below), from
    L1 (25 tiles) to L12 (about 38.6 billion). Every level opens
@@ -85,19 +87,19 @@ The sidebar is ordered top-to-bottom the way you'll actually use it:
    while the view is moving.
 7. **Hidden structure** — start with the **Show me** buttons, which set up
    a view for each feature. A line over the canvas says what to do next.
-   With **Zoom in automatically** ticked, turning on twins or morphing
-   while hats are too small to see zooms in for you.
+   With **Zoom in automatically** ticked, turning on twins while hats are
+   too small to see zooms in for you. Morphing zooms in only if the view
+   takes more than 60,000 hats, and then just enough to get down to that.
    - **Find my twin**: tick it and click a hat. Every copy of that hat
      with the same neighbors, out to the chosen number of rings, stays lit;
      a white dot marks the matching hat in each. Add rings and watch the
      copies thin out. It searches the hats around the view, up to 60,000.
    - **Morph the tile**: the hat is Tile(1, √3) in a family Tile(a, b) set
      by two edge lengths. The slider changes them while the tiles stay
-     joined the same way. It morphs the whole crop window when you start,
-     so the pattern's edge sits on the crop's box (which is drawn around
-     it), and panning or zooming moves over the fixed morphed crop. The
-     crop is listed hat by hat, so it is capped at 60,000 hats — shrink
-     the crop (or the level) if it is bigger than that. A preview shows
+     joined the same way, turning about the middle of the view. Up to
+     60,000 hats are morphed: the whole crop if it is no bigger than that,
+     otherwise the part around the view, which follows as you pan. The
+     crop's box turns with the tiles. A preview shows
      one tile with its two edge lengths colored, and **Play** runs through
      the family. The ends (comet, chevron) can also tile periodically, and
      Tile(1, 1) is the basis of the "spectre".
